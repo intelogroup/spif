@@ -179,7 +179,7 @@ def test_duplicate_multisig_chunk_rejected():
 
 def test_honest_single_signature_still_verifies():
     data = sign_document(_doc("victim"), VICTIM)
-    rep = verify_artifact(data)
+    rep = verify_artifact(data, require_pq=False)
     assert rep.trust_status == "VALID"
     assert rep.signers == [_b64(VICTIM)]
     assert SPIFReader().verify_signature(data) is True
@@ -187,7 +187,7 @@ def test_honest_single_signature_still_verifies():
 
 def test_honest_multisig_still_verifies():
     data = _genuine_multisig(VICTIM, SECOND)
-    rep = verify_artifact(data)
+    rep = verify_artifact(data, require_pq=False)
     assert rep.trust_status == "VALID"
     assert rep.signers == [_b64(VICTIM), _b64(SECOND)]
     assert SPIFReader().verify_signature(data) is True
@@ -198,7 +198,7 @@ def test_genuine_signer_revocation_still_applies():
     # chunk's signer set: the real signer can still revoke.
     data = sign_document(_doc("victim"), VICTIM)
     stmt = create_revocation(data, VICTIM)
-    rep = verify_artifact(attach_revocations(data, [stmt]))
+    rep = verify_artifact(attach_revocations(data, [stmt]), require_pq=False)
     assert rep.trust_status == "REVOKED"
     assert len(rep.revocations_applied) == 1
 

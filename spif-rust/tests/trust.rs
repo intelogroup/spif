@@ -30,7 +30,15 @@ fn test_key(label: &str) -> SigningKey {
 }
 
 fn default_opts() -> VerifyOptions {
-    VerifyOptions::default()
+    // Round-3: despite the name (kept for a minimal diff), this now
+    // requests the classical gate explicitly — since the PQ
+    // hardening, VerifyOptions::default() is the PQ-required policy,
+    // and these v1.3 conformance cases pin the classical verdicts.
+    VerifyOptions {
+        require_pq: false,
+        classical: true,
+        ..VerifyOptions::default()
+    }
 }
 
 // --- Case 01: valid ---------------------------------------------------------

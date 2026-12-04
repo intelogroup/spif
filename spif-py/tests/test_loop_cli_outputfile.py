@@ -73,7 +73,7 @@ def test_control_sign_to_output_file(tmp_path):
     out = tmp_path / "signed.spif"
     r = runner.invoke(app, ["sign", str(f), "--key", str(k), "--output", str(out)])
     assert r.exit_code == 0 and out.exists(), _out(r)
-    v = runner.invoke(app, ["verify", str(out)])
+    v = runner.invoke(app, ["verify", "--classical", str(out)])
     assert v.exit_code == 0 and "VALID" in _out(v), _out(v)
 
 

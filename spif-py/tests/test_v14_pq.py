@@ -143,7 +143,9 @@ class TestGateMatrix:
     def test_classical_artifact_both_modes(self, classical_artifact):
         from spif.trust import verify_artifact
 
-        assert verify_artifact(classical_artifact).trust_status == "VALID"
+        assert verify_artifact(
+            classical_artifact, require_pq=False
+        ).trust_status == "VALID"
         assert verify_artifact(
             classical_artifact, require_pq=True
         ).trust_status == "VALID"
@@ -161,7 +163,7 @@ class TestGateMatrix:
 
         bad = _mutate_signature(hybrid_artifact, lambda s: _flip(s, 64 + 500))
         # Classical: ed25519 component carries it (the §7.5 rule).
-        assert verify_artifact(bad).trust_status == "VALID"
+        assert verify_artifact(bad, require_pq=False).trust_status == "VALID"
         # require_pq: the PQ failure is decisive.
         assert verify_artifact(bad, require_pq=True).trust_status == "INVALID"
 
@@ -192,7 +194,7 @@ class TestGateMatrix:
         never INVALID/VALID; require_pq verifies the ML-DSA signature."""
         from spif.trust import verify_artifact
 
-        r = verify_artifact(pq_only_artifact)
+        r = verify_artifact(pq_only_artifact, require_pq=False)
         assert r.trust_status == "UNVERIFIABLE"
         assert r.signature_status == "unverifiable"
         r = verify_artifact(pq_only_artifact, require_pq=True)
@@ -204,7 +206,7 @@ class TestGateMatrix:
 
         bad = _mutate_signature(pq_only_artifact, lambda s: _flip(s, 100))
         # Classical still refuses to judge it at all.
-        assert verify_artifact(bad).trust_status == "UNVERIFIABLE"
+        assert verify_artifact(bad, require_pq=False).trust_status == "UNVERIFIABLE"
         # require_pq judges — and the judgement is INVALID.
         assert verify_artifact(bad, require_pq=True).trust_status == "INVALID"
 
@@ -232,11 +234,15 @@ class TestCLI:
         assert result.exit_code == 0
         assert "VALID" in result.output
 
-    def test_plain_verify_pq_only_is_unverifiable(self, tmp_path, pq_only_artifact):
+    def test_plain_verify_pq_only_is_valid(self, tmp_path, pq_only_artifact):
+        # Round-3 characterization: under the PQ-required default the
+        # plain verify now ML-DSA-verifies a PQ-only artifact (the old
+        # classical default reported it UNVERIFIABLE; that behaviour
+        # is behind --classical).
         p = self._write(tmp_path, "pq.spif", pq_only_artifact)
         result = self._run("verify", p)
-        assert result.exit_code == 1
-        assert "UNVERIFIABLE" in result.output
+        assert result.exit_code == 0
+        assert "VALID" in result.output
 
     def test_trust_verify_hybrid(self, tmp_path, hybrid_artifact):
         p = self._write(tmp_path, "h.spif", hybrid_artifact)
@@ -251,7 +257,7 @@ class TestCLI:
             tmp_path, "bad.spif",
             _mutate_signature(hybrid_artifact, lambda s: _flip(s, 64 + 500)),
         )
-        classical = self._run("verify", "--trust", p)
+        classical = self._run("verify", "--trust", "--classical", p)
         assert classical.exit_code == 0
         assert "VALID" in classical.output
         strict = self._run("verify", "--trust", "--require-pq", p)
@@ -260,7 +266,7 @@ class TestCLI:
 
     def test_trust_pq_only_both_modes(self, tmp_path, pq_only_artifact):
         p = self._write(tmp_path, "pq.spif", pq_only_artifact)
-        classical = self._run("verify", "--trust", p)
+        classical = self._run("verify", "--trust", "--classical", p)
         assert classical.exit_code == 1
         assert "UNVERIFIABLE" in classical.output
         strict = self._run("verify", "--trust", "--require-pq", p)
@@ -536,14 +542,34 @@ class TestBackendAbsent:
 
             assert pq_available() is False
 
-            # Classical artifacts are unaffected by the missing backend.
+            # Classical artifacts are unaffected by the missing backend:
+            # the reader still verifies them, and the trust layer's
+            # classical opt-out still reports them VALID. (The
+            # PQ-required default reports a classical-only artifact
+            # UNVERIFIABLE — that is the policy gate, not the backend.)
             classical = open(sys.argv[1], "rb").read()
             assert SPIFReader().verify_signature(classical) is True
-            assert verify_artifact(classical).trust_status == "VALID"
+            assert verify_artifact(classical).trust_status == "UNVERIFIABLE"
+            assert verify_artifact(
+                classical, require_pq=False
+            ).trust_status == "VALID"
 
             hybrid = open(sys.argv[2], "rb").read()
             # Classical mode still verifies the ed25519 component.
-            assert SPIFReader().verify_signature(hybrid) is True
+            assert SPIFReader(require_pq=False).verify_signature(hybrid) is True
+            # The default (PQ-required) reader cannot check the ML-DSA
+            # component without the backend and refuses, rather than
+            # silently passing on the ed25519 component alone.
+            from spif.reader import SPIFSignatureError
+            try:
+                SPIFReader().verify_signature(hybrid)
+            except SPIFSignatureError:
+                pass
+            else:
+                raise AssertionError(
+                    "default reader must refuse a hybrid artifact "
+                    "when the PQ backend is absent"
+                )
             # require_pq reports UNVERIFIABLE — never a silent
             # classical pass, never a crash.
             r = verify_artifact(hybrid, require_pq=True)

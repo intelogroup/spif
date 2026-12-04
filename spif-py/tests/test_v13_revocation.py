@@ -64,7 +64,7 @@ def _tampered(data: bytes) -> bytes:
 
 def test_signed_artifact_is_valid_without_revocation():
     _key, data = _signed()
-    report = verify_artifact(data)
+    report = verify_artifact(data, require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.signature_status == "valid"
     assert report.revocations_applied == []
@@ -85,7 +85,7 @@ def test_unsigned_artifact_is_unsigned():
 def test_revocation_supplied_as_list_marks_revoked():
     key, data = _signed()
     stmt = create_revocation(data, key, reason="retracted")
-    report = verify_artifact(data, revocations=[stmt])
+    report = verify_artifact(data, revocations=[stmt], require_pq=False)
     assert report.signature_status == "valid"          # cryptography is sound
     assert report.trust_status == TRUST_REVOKED        # but trust is retracted
     assert report.revocations_applied == [stmt]
@@ -104,7 +104,7 @@ def test_revocation_embedded_in_chunk_marks_revoked():
     assert doc.revocations == [stmt]
     assert extract_revocations(embedded) == [stmt]
 
-    report = verify_artifact(embedded)
+    report = verify_artifact(embedded, require_pq=False)
     assert report.trust_status == TRUST_REVOKED
     assert report.revocations_applied == [stmt]
 
@@ -116,7 +116,7 @@ def test_revocation_via_list_file_marks_revoked(tmp_path):
     save_revocation_list([stmt], path)
     assert load_revocation_statements(path) == [stmt]
 
-    report = verify_artifact(data, revocation_file=path)
+    report = verify_artifact(data, revocation_file=path, require_pq=False)
     assert report.trust_status == TRUST_REVOKED
 
 
@@ -127,7 +127,7 @@ def test_writer_emitted_revocations_roundtrip():
     doc.revocations = [stmt]
     data = sign_document(doc, key)
     assert artifact_digest(data) == stmt.artifact_digest
-    report = verify_artifact(data)
+    report = verify_artifact(data, require_pq=False)
     assert report.trust_status == TRUST_REVOKED
 
 
@@ -162,10 +162,10 @@ def test_cosigner_can_revoke_multisig():
         Signature(algorithm="ed25519", signer=_b64(key_b), signature=key_b.sign(body)),
     ]
     data = writer.encode(doc)
-    assert verify_artifact(data).trust_status == TRUST_VALID
+    assert verify_artifact(data, require_pq=False).trust_status == TRUST_VALID
 
     stmt = create_revocation(data, key_b, reason="compromised")
-    report = verify_artifact(data, revocations=[stmt])
+    report = verify_artifact(data, revocations=[stmt], require_pq=False)
     assert report.trust_status == TRUST_REVOKED
 
 
@@ -177,7 +177,7 @@ def test_forged_revocation_by_non_signer_is_ignored_and_flagged():
     _key, data = _signed()
     attacker = generate_key()
     forged = create_revocation(data, attacker, reason="compromised")
-    report = verify_artifact(data, revocations=[forged])
+    report = verify_artifact(data, revocations=[forged], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.revocations_applied == []
     assert report.forged_revocations == 1
@@ -187,7 +187,7 @@ def test_forged_revocation_with_tampered_statement_is_flagged():
     key, data = _signed()
     stmt = create_revocation(data, key, reason="retracted")
     stmt.issued_ms += 1  # mutate after signing -> statement signature breaks
-    report = verify_artifact(data, revocations=[stmt])
+    report = verify_artifact(data, revocations=[stmt], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 1
 
@@ -196,7 +196,7 @@ def test_revocation_for_other_artifact_has_no_effect():
     key, data = _signed()
     _other_key, other = _signed("different content")
     stmt = create_revocation(other, key, reason="retracted")
-    report = verify_artifact(data, revocations=[stmt])
+    report = verify_artifact(data, revocations=[stmt], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 0  # not about this artifact at all
 

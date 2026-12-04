@@ -84,7 +84,7 @@ def test_unresolved_ref_does_not_fail_signature():
     up = _upstream()
     key = generate_key()
     data = _downstream(_cross_ref(up), signed_key=key)
-    report = verify_artifact(data)
+    report = verify_artifact(data, require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.references[0].status == "unresolved"
 

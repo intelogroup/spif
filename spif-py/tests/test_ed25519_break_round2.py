@@ -259,7 +259,7 @@ class TestCrossKeyMixing:
             "ed25519": "verified", "ml-dsa-65": "failed",
         }
         assert verify_hybrid_signature(data) is False
-        assert verify_artifact(data).trust_status == "VALID"
+        assert verify_artifact(data, require_pq=False).trust_status == "VALID"
 
     def test_multisig_spliced_entry_counts_as_full_attestation_EXPOSURE(
         self, alice, mallory
@@ -354,12 +354,12 @@ class TestParityVerdictTable:
     def test_forged(self):
         data = _load_parity("forged.spif")
         assert verify_artifact(data, require_pq=True).trust_status == "INVALID"
-        assert verify_artifact(data).trust_status == "VALID"
+        assert verify_artifact(data, require_pq=False).trust_status == "VALID"
 
     def test_downgraded(self):
         data = _load_parity("downgraded.spif")
         assert verify_artifact(data, require_pq=True).trust_status == "VALID"
-        assert verify_artifact(data).trust_status == "VALID"
+        assert verify_artifact(data, require_pq=False).trust_status == "VALID"
 
     def test_swapped(self):
         data = _load_parity("swapped.spif")
@@ -368,7 +368,7 @@ class TestParityVerdictTable:
 
     def test_pq_only(self):
         data = _load_parity("pq_only.spif")
-        assert verify_artifact(data).trust_status == "UNVERIFIABLE"
+        assert verify_artifact(data, require_pq=False).trust_status == "UNVERIFIABLE"
         assert verify_artifact(data, require_pq=True).trust_status == "VALID"
 
 
@@ -609,7 +609,7 @@ class TestVerificationCost:
             signer=alice.signer_id, signature=bytes(garbage_sig),
         )
         # Sanity: the three classes are what they claim to be.
-        assert verify_artifact(classical).trust_status == "VALID"
+        assert verify_artifact(classical, require_pq=False).trust_status == "VALID"
         assert verify_artifact(original, require_pq=True).trust_status == "VALID"
         assert verify_artifact(garbage, require_pq=True).trust_status == "INVALID"
 

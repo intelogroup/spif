@@ -129,9 +129,9 @@ GRAFT_TYPES = [CHUNK_PROVENANCE, CHUNK_SEMANTIC, CHUNK_TRACE, CHUNK_ALTS,
 
 def test_graft_controls_genuine_documents_valid():
     bare = sign_document(_bare_doc(), VICTIM)
-    assert verify_artifact(bare).trust_status == "VALID"
+    assert verify_artifact(bare, require_pq=False).trust_status == "VALID"
     donor = sign_document(_donor_doc(), ATTACKER)
-    assert verify_artifact(donor).trust_status == "VALID"
+    assert verify_artifact(donor, require_pq=False).trust_status == "VALID"
     dec = SPIFReader().decode(donor)
     assert dec.provenance.source_model == "attacker-model-x"
     assert dec.task_info.task_id == "attacker-run-1"
@@ -206,7 +206,7 @@ def _multisig_entries(data):
 
 def test_control_genuine_multisig_two_signers_valid():
     data = _genuine_multisig([VICTIM, SECOND])
-    rep = verify_artifact(data)
+    rep = verify_artifact(data, require_pq=False)
     assert rep.trust_status == "VALID"
     assert sorted(rep.signers) == sorted([_b64(VICTIM), _b64(SECOND)])
 

@@ -131,7 +131,7 @@ def test_statement_object_with_unhashable_signer_is_forged_not_crash():
     stmt = RevocationStatement(
         artifact_digest=artifact_digest(data), signer=["x"],  # type: ignore[arg-type]
         issued_ms=1, reason="retracted", signature=b"\x00" * 64)
-    report = verify_artifact(data, revocations=[stmt])
+    report = verify_artifact(data, revocations=[stmt], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 1
 
@@ -205,7 +205,7 @@ def test_revocation_entry_missing_signature_counts_forged():
     del entry["signature"]  # defaults to b"" -> cannot verify -> forged
     payload = cbor2.dumps([entry], canonical=True)
     mutated = attach_chunk(data, CHUNK_REVOCATION, payload)
-    report = verify_artifact(mutated)
+    report = verify_artifact(mutated, require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 1
 
@@ -215,7 +215,7 @@ def test_timestamp_entry_missing_token_is_unverified():
     payload = cbor2.dumps(
         {"authority": "tsa", "time_ms": 1_700_000_100_000}, canonical=True)
     mutated = attach_chunk(data, CHUNK_TIMESTAMP, payload)
-    report = verify_artifact(mutated, tsa_keys={"tsa": _b64(key)})
+    report = verify_artifact(mutated, tsa_keys={"tsa": _b64(key)}, require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.timestamp_status == TS_UNVERIFIED
 
@@ -242,7 +242,7 @@ def test_revocations_arg_bad_base64_counted_not_raised():
     key, data = _signed()
     bad = _rev_entry(artifact_digest(data), _b64(key))
     bad["signature"] = "!!!not-base64!!!"
-    report = verify_artifact(data, revocations=[bad])
+    report = verify_artifact(data, revocations=[bad], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 1
     assert any("malformed" in e for e in report.errors)
@@ -250,7 +250,7 @@ def test_revocations_arg_bad_base64_counted_not_raised():
 
 def test_revocations_arg_missing_keys_counted_not_raised():
     _key, data = _signed()
-    report = verify_artifact(data, revocations=[{"artifact_digest": "x"}, {}])
+    report = verify_artifact(data, revocations=[{"artifact_digest": "x"}, {}], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 2
 
@@ -262,7 +262,7 @@ def test_revocations_arg_bad_item_type_counted_not_raised():
     # point. (Was: this test pinned the TypeError; the loop card
     # reversed that contract.)
     _key, data = _signed()
-    report = verify_artifact(data, revocations=["not-a-statement"])
+    report = verify_artifact(data, revocations=["not-a-statement"], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 1
     assert any("malformed" in e for e in report.errors)
@@ -289,7 +289,7 @@ def test_revocation_file_malformed_entries_counted(tmp_path):
     path = tmp_path / "mixed.json"
     path.write_text(_json.dumps(
         {"revocations": [good.to_json_dict(), {"bogus": 1}, 42]}))
-    report = verify_artifact(data, revocation_file=path)
+    report = verify_artifact(data, revocation_file=path, require_pq=False)
     assert report.trust_status == TRUST_REVOKED  # the good one still applies
     assert report.forged_revocations == 2        # the two malformed ones
     assert any("malformed" in e for e in report.errors)
@@ -345,7 +345,7 @@ def test_duplicate_valid_statement_applied_once():
     stmt = create_revocation(data, key)
     payload = cbor2.dumps([stmt.to_cbor_dict()] * 3, canonical=True)
     embedded = attach_chunk(data, CHUNK_REVOCATION, payload)
-    report = verify_artifact(embedded, revocations=[stmt, stmt])
+    report = verify_artifact(embedded, revocations=[stmt, stmt], require_pq=False)
     assert report.trust_status == TRUST_REVOKED
     assert report.revocations_applied == [stmt]
     assert report.forged_revocations == 0
@@ -355,7 +355,7 @@ def test_duplicate_forged_statement_counted_once():
     _key, data = _signed()
     attacker = generate_key()
     forged = create_revocation(data, attacker, reason="compromised")
-    report = verify_artifact(data, revocations=[forged, forged, forged])
+    report = verify_artifact(data, revocations=[forged, forged, forged], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 1
 
@@ -400,7 +400,7 @@ def test_many_statements_bounded_time_and_exact_counts():
     embedded = attach_chunk(
         data, CHUNK_REVOCATION, cbor2.dumps(entries, canonical=True))
     start = time.monotonic()
-    report = verify_artifact(embedded)
+    report = verify_artifact(embedded, require_pq=False)
     elapsed = time.monotonic() - start
     assert elapsed < 5.0
     assert report.trust_status == TRUST_REVOKED
@@ -421,7 +421,7 @@ def test_large_revocation_file_filtered_by_digest(tmp_path):
     path = tmp_path / "big-list.json"
     save_revocation_list(filler + [valid], path)
     start = time.monotonic()
-    report = verify_artifact(data, revocation_file=path)
+    report = verify_artifact(data, revocation_file=path, require_pq=False)
     assert time.monotonic() - start < 5.0
     assert report.trust_status == TRUST_REVOKED
     assert report.revocations_applied == [valid]
@@ -442,7 +442,7 @@ def test_replay_raw_chunk_transplant_onto_other_artifact():
     embedded_a = attach_revocations(data_a, [create_revocation(data_a, key_a)])
     payload = _chunk_payload(embedded_a, CHUNK_REVOCATION)
     transplanted = attach_chunk(data_b, CHUNK_REVOCATION, payload)
-    report = verify_artifact(transplanted)
+    report = verify_artifact(transplanted, require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.revocations_applied == []
     assert report.forged_revocations == 0  # about A, not B: not a forgery
@@ -453,7 +453,7 @@ def test_replay_same_signer_other_artifact_no_effect():
     data_a = sign_document(_doc("artifact A"), key)
     data_b = sign_document(_doc("artifact B"), key)
     stmt_a = create_revocation(data_a, key)
-    report = verify_artifact(attach_revocations(data_b, [stmt_a]))
+    report = verify_artifact(attach_revocations(data_b, [stmt_a]), require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 0
 
@@ -464,7 +464,7 @@ def test_rebind_digest_breaks_statement_signature():
     data_b = sign_document(_doc("artifact B"), key)
     stmt = create_revocation(data_a, key)
     stmt.artifact_digest = artifact_digest(data_b)  # rebind after signing
-    report = verify_artifact(data_b, revocations=[stmt])
+    report = verify_artifact(data_b, revocations=[stmt], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations == 1
 
@@ -488,14 +488,14 @@ def test_predated_revocation_still_applies():
     key, data = _signed(ts=1_700_000_000_000)
     stmt = create_revocation(
         data, key, issued_ms=1_700_000_000_000 - 86_400_000)  # a day earlier
-    report = verify_artifact(data, revocations=[stmt])
+    report = verify_artifact(data, revocations=[stmt], require_pq=False)
     assert report.trust_status == TRUST_REVOKED
 
 
 def test_future_dated_revocation_still_applies():
     key, data = _signed()
     stmt = create_revocation(data, key, issued_ms=4_102_444_800_000)  # year 2100
-    report = verify_artifact(data, revocations=[stmt])
+    report = verify_artifact(data, revocations=[stmt], require_pq=False)
     assert report.trust_status == TRUST_REVOKED
 
 
@@ -515,7 +515,7 @@ def test_timestamp_raw_chunk_transplant_does_not_verify():
     payload = _chunk_payload(stamped_a, CHUNK_TIMESTAMP)
     transplanted = attach_chunk(data_b, CHUNK_TIMESTAMP, payload)
     anchor = extract_timestamp(transplanted)
-    report = verify_artifact(transplanted, tsa_keys={anchor.authority: _b64(tsa)})
+    report = verify_artifact(transplanted, tsa_keys={anchor.authority: _b64(tsa)}, require_pq=False)
     assert report.timestamp_status == TS_UNVERIFIED
     assert report.trust_status == TRUST_VALID
 
@@ -528,7 +528,7 @@ def test_timestamp_time_tamper_does_not_verify():
               "time_ms": anchor.time_ms + 1, "token": anchor.token}
     mutated = attach_chunk(
         data, CHUNK_TIMESTAMP, cbor2.dumps(forged, canonical=True))
-    report = verify_artifact(mutated, tsa_keys={anchor.authority: _b64(tsa)})
+    report = verify_artifact(mutated, tsa_keys={anchor.authority: _b64(tsa)}, require_pq=False)
     assert report.timestamp_status == TS_UNVERIFIED
     assert report.trust_status == TRUST_VALID
 
@@ -543,7 +543,7 @@ def test_timestamp_authority_relabel_does_not_verify():
         data, CHUNK_TIMESTAMP, cbor2.dumps(relabeled, canonical=True))
     # The pinned key for the relabeled authority is the OTHER key — which
     # never signed this token.
-    report = verify_artifact(mutated, tsa_keys={_b64(other): _b64(other)})
+    report = verify_artifact(mutated, tsa_keys={_b64(other): _b64(other)}, require_pq=False)
     assert report.timestamp_status == TS_UNVERIFIED
     assert report.trust_status == TRUST_VALID
 

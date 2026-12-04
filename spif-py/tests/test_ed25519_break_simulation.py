@@ -209,16 +209,32 @@ class TestHybridHoldsUnderEd25519Break:
 
 class TestClassicalOnlyExposure:
     def test_classical_only_reader_accepts_forged_ed25519_EXPOSURE(self, forged):
-        """EXPOSURE: the default (classical) reader verifies only the
-        Ed25519 component of a hybrid entry, so under a total Ed25519
-        break it accepts the forgery outright."""
-        assert SPIFReader().verify_signature(forged) is True
+        """EXPOSURE (round-3 update): a CLASSICAL reader verifies only
+        the Ed25519 component of a hybrid entry, so under a total
+        Ed25519 break it accepts the forgery outright. Since the
+        hardening, the classical reader is the explicit opt-out
+        (require_pq=False); the DEFAULT reader is require_pq and
+        rejects the forgery."""
+        assert SPIFReader(require_pq=False).verify_signature(forged) is True
+        with pytest.raises(SPIFSignatureError):
+            SPIFReader().verify_signature(forged)
 
     def test_classical_trust_report_calls_forgery_VALID_EXPOSURE(self, forged):
-        """EXPOSURE: the trust layer's DEFAULT gate mode reports the
-        forged artifact VALID, with the ML-DSA leg recorded as
-        not-checked."""
+        """EXPOSURE (round-3 update): under the classical gate the
+        trust layer reports the forged artifact VALID, with the
+        ML-DSA leg recorded as not-checked. Since the hardening the
+        classical gate is the explicit opt-out (require_pq=False);
+        the DEFAULT gate is the PQ-required policy and reports the
+        forgery INVALID with the ML-DSA leg failed."""
         report = verify_artifact(forged)
+        assert report.gate_mode == "require_pq"
+        assert report.trust_status == "INVALID"
+        assert report.signature_status == "invalid"
+        assert report.legs_verified[0]["legs"] == {
+            "ed25519": "verified",
+            "ml-dsa-65": "failed",
+        }
+        report = verify_artifact(forged, require_pq=False)
         assert report.gate_mode == "classical"
         assert report.trust_status == "VALID"
         assert report.signature_status == "valid"
@@ -325,7 +341,7 @@ class TestAlgorithmLabelConfusion:
         ).status == "invalid"
         assert verify_artifact(confused, require_pq=True).trust_status == "INVALID"
         # Classical: PQ-labelled entries are not judged at all.
-        assert verify_artifact(confused).trust_status == "UNVERIFIABLE"
+        assert verify_artifact(confused, require_pq=False).trust_status == "UNVERIFIABLE"
         with pytest.raises(SPIFSignatureError):
             SPIFReader().verify_signature(confused)
 
@@ -392,7 +408,7 @@ class TestAlgorithmLabelConfusion:
             signature=sig.signature[64:],
         )
         assert verify_artifact(stripped, require_pq=True).trust_status == "VALID"
-        assert verify_artifact(stripped).trust_status == "UNVERIFIABLE"
+        assert verify_artifact(stripped, require_pq=False).trust_status == "UNVERIFIABLE"
 
 
 # ---------------------------------------------------------------------------
@@ -401,9 +417,11 @@ class TestAlgorithmLabelConfusion:
 
 def _make_pq_only_artifact(victim, text="pq only leg") -> bytes:
     """Hand-built ml-dsa-65-only artifact via low-level primitives —
-    the library ships no PQ-only writer (see the characterization
-    test below), so the test assembles one the way
-    sign_document_hybrid assembles hybrid ones."""
+    at round 1 the library shipped no PQ-only writer (see the
+    characterization test below), so the test assembles one the way
+    sign_document_hybrid assembles hybrid ones. (Fix 3 has since
+    added sign_document_pq_only; this hand-built path stays as the
+    independent construction.)"""
     doc = _doc(text)
     signer = base64.b64encode(victim.ml_public_key).decode("ascii")
     writer = SPIFWriter()
@@ -422,14 +440,16 @@ def _make_pq_only_artifact(victim, text="pq only leg") -> bytes:
 
 class TestPQOnlyGap:
     def test_no_pq_only_signing_api_CHARACTERIZATION(self, victim):
-        """CHARACTERIZATION: the shipped signing surface has exactly
-        two document signers — crypto.sign_document (ed25519 only)
-        and pq_hybrid.sign_document_hybrid. pq_hybrid.__all__ exposes
-        no PQ-only document signer."""
+        """CHARACTERIZATION (round-3 update): the gap this test
+        originally pinned is CLOSED by Fix 3 — the shipped signing
+        surface now has three document signers: crypto.sign_document
+        (ed25519 only), pq_hybrid.sign_document_hybrid, and
+        pq_hybrid.sign_document_pq_only, and __all__ exposes both
+        pq_hybrid signers."""
         import spif.pq_hybrid as pq
 
         doc_signers = [n for n in pq.__all__ if n.startswith("sign_document")]
-        assert doc_signers == ["sign_document_hybrid"]
+        assert doc_signers == ["sign_document_hybrid", "sign_document_pq_only"]
         # And the classical signer really is classical-only:
         data = sign_document(_doc("classical"), victim.ed_private_key)
         assert SPIFReader().decode(data).signature.algorithm == "ed25519"
@@ -437,7 +457,7 @@ class TestPQOnlyGap:
     def test_handbuilt_pq_only_artifact_verdicts(self, victim):
         data = _make_pq_only_artifact(victim)
         # Classical trust: invisible, not invalid, never VALID.
-        report = verify_artifact(data)
+        report = verify_artifact(data, require_pq=False)
         assert report.trust_status == "UNVERIFIABLE"
         assert report.signature_status == "unverifiable"
         # require_pq trust: the ML-DSA signature genuinely verifies.
@@ -446,7 +466,7 @@ class TestPQOnlyGap:
         assert report.signature_status == "valid"
         # Classical reader refuses to judge it (raises, unverifiable).
         with pytest.raises(SPIFSignatureError) as excinfo:
-            SPIFReader().verify_signature(data)
+            SPIFReader(require_pq=False).verify_signature(data)
         assert "cannot be verified" in str(excinfo.value)
         # require_pq reader verifies it.
         assert SPIFReader(require_pq=True).verify_signature(data) is True

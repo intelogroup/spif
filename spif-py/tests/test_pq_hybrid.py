@@ -143,7 +143,7 @@ class TestReaderGateModes:
         # Classical mode checks the ed25519 component only (§7.5
         # backward compatibility) — the tampered ML-DSA half is
         # exactly what require_pq exists to catch.
-        assert SPIFReader().verify_signature(bad) is True
+        assert SPIFReader(require_pq=False).verify_signature(bad) is True
         with pytest.raises(SPIFSignatureError):
             SPIFReader(require_pq=True).verify_signature(bad)
 

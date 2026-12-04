@@ -28,7 +28,15 @@ fn artifact(rel: &str) -> Vec<u8> {
 }
 
 fn classical() -> VerifyOptions {
-    VerifyOptions::default()
+    // Round-3: the classical gate, requested explicitly — since the
+    // PQ hardening, VerifyOptions::default() is the PQ-required
+    // policy (this helper's old body), which is no longer the
+    // classical column of the parity table.
+    VerifyOptions {
+        require_pq: false,
+        classical: true,
+        ..VerifyOptions::default()
+    }
 }
 
 fn require_pq() -> VerifyOptions {
@@ -68,9 +76,15 @@ fn parity_forged_hybrid_holds_under_require_pq() {
 fn parity_downgrade_accepted_under_require_pq() {
     // Round 1 Leg 3: require_pq does not stop downgrade — the
     // exposure reproduces identically in Rust.
+    // Round-3 update: the Rust gate has no tri-state, so under the
+    // hardening a classical-only entry under require_pq is
+    // UNVERIFIABLE (the Python tri-state keeps the §7.9.2 carve-out
+    // and still reports VALID there — the documented asymmetry).
+    // The downgrade is still not INVALID, and the classical column
+    // still accepts it outright.
     assert_eq!(
         verdicts("downgraded.spif"),
-        (TRUST_VALID.to_string(), TRUST_VALID.to_string())
+        (TRUST_VALID.to_string(), TRUST_UNVERIFIABLE.to_string())
     );
 }
 

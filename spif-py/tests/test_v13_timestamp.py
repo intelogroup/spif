@@ -33,7 +33,7 @@ def _b64(key) -> str:
 
 
 def test_absent_anchor_reports_absent_and_stays_valid():
-    report = verify_artifact(_signed())
+    report = verify_artifact(_signed(), require_pq=False)
     assert report.timestamp_status == TS_ABSENT
     assert report.trust_status == TRUST_VALID
 
@@ -49,7 +49,7 @@ def test_anchor_verified_with_pinned_tsa_key():
     assert extract_timestamp(stamped) == anchor
     assert SPIFReader().decode(stamped).timestamp_anchor == anchor
 
-    report = verify_artifact(stamped, tsa_keys={anchor.authority: _b64(tsa)})
+    report = verify_artifact(stamped, tsa_keys={anchor.authority: _b64(tsa)}, require_pq=False)
     assert report.timestamp_status == TS_VERIFIED
     assert report.trust_status == TRUST_VALID
 
@@ -58,7 +58,7 @@ def test_anchor_unverified_without_configured_key():
     data = _signed()
     tsa = generate_key()
     stamped = attach_timestamp(data, create_timestamp_anchor(data, tsa))
-    report = verify_artifact(stamped)  # no tsa_keys configured
+    report = verify_artifact(stamped, require_pq=False)  # no tsa_keys configured
     assert report.timestamp_status == TS_UNVERIFIED
     assert report.trust_status == TRUST_VALID  # reported, not a failure
 
@@ -68,7 +68,7 @@ def test_anchor_unverified_with_wrong_pinned_key():
     tsa, other = generate_key(), generate_key()
     anchor = create_timestamp_anchor(data, tsa)
     stamped = attach_timestamp(data, anchor)
-    report = verify_artifact(stamped, tsa_keys={anchor.authority: _b64(other)})
+    report = verify_artifact(stamped, tsa_keys={anchor.authority: _b64(other)}, require_pq=False)
     assert report.timestamp_status == TS_UNVERIFIED
     assert report.trust_status == TRUST_VALID
 
@@ -85,7 +85,7 @@ def test_anchor_for_other_artifact_does_not_verify():
     )
     foreign_anchor = create_timestamp_anchor(other, tsa)
     stamped = attach_timestamp(data, foreign_anchor)
-    report = verify_artifact(stamped, tsa_keys={foreign_anchor.authority: _b64(tsa)})
+    report = verify_artifact(stamped, tsa_keys={foreign_anchor.authority: _b64(tsa)}, require_pq=False)
     assert report.timestamp_status == TS_UNVERIFIED  # digest mismatch
     assert report.trust_status == TRUST_VALID
 
