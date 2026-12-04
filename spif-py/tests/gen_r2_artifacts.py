@@ -3,9 +3,13 @@
 Writes, with a FIXED synthetic key (seed-derived, test-only):
 
   spif-rust/tests/fixtures/r2/{genuine,forged,downgraded,swapped,
-  pq_only}.spif   — the Leg B parity set (Python generates, Rust
+  pq_only,splice,multisig}.spif
+                    — the Leg B parity set (Python generates, Rust
                     verifies; the Python verdict table over the same
-                    bytes is asserted in test_ed25519_break_round2.py)
+                    bytes is asserted in test_ed25519_break_round2.py).
+                    splice = the round-2 cross-key splice against the
+                    seed-derived victim (victim ed half + attacker ML
+                    half); multisig = two genuine hybrid signers.
   <SPIF_R2_CLI_OUT>/{genuine,forged,pq_only}.spif + ed25519 seed file
                     — the Leg E CLI smoke set
 
@@ -25,8 +29,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from spif import Node, Provenance, SPIFDocument, SPIFReader, SPIFWriter
 from spif.pq_hybrid import (
     HYBRID_ALGORITHM,
+    HYBRID_SIG_LEN,
     PQ_ONLY_ALGORITHM,
     generate_hybrid_keypair,
+    hybrid_sign_message,
+    hybrid_signer_id,
     ml_dsa_65_sign,
     sign_document_hybrid,
 )
@@ -71,6 +78,46 @@ def _pq_only(victim, text):
     return writer.encode(doc)
 
 
+def _sign_mixed(text, ed_priv, ml_sk, signer_field):
+    """A hybrid-labelled artifact whose components are produced by
+    whichever private keys the caller supplies, under whichever
+    signer field the caller supplies — the splice construction."""
+    doc = _doc(text)
+    writer = SPIFWriter()
+    doc.signature = Signature(
+        algorithm=HYBRID_ALGORITHM, signer=signer_field,
+        signature=b"\x00" * HYBRID_SIG_LEN,
+    )
+    dummy = writer.encode(doc)
+    body = dummy[: _find_first_auth_chunk_offset(dummy)]
+    doc.signature = Signature(
+        algorithm=HYBRID_ALGORITHM, signer=signer_field,
+        signature=hybrid_sign_message(ed_priv, ml_sk, body),
+    )
+    return writer.encode(doc)
+
+
+def _multisig(text, keypairs):
+    """A MULTISIG artifact genuinely signed by every keypair."""
+    doc = _doc(text)
+    doc.signatures = [
+        Signature(algorithm=HYBRID_ALGORITHM, signer=kp.signer_id,
+                  signature=b"\x00" * HYBRID_SIG_LEN)
+        for kp in keypairs
+    ]
+    dummy = SPIFWriter().encode(doc)
+    body = dummy[: _find_first_auth_chunk_offset(dummy)]
+    doc.signatures = [
+        Signature(
+            algorithm=HYBRID_ALGORITHM, signer=kp.signer_id,
+            signature=hybrid_sign_message(
+                kp.ed_private_key, kp.ml_secret_key, body),
+        )
+        for kp in keypairs
+    ]
+    return SPIFWriter().encode(doc)
+
+
 def build_all():
     # Fixed ed25519 half (seed bytes 0..31) so the CLI smoke set's
     # key file is stable; ML-DSA half is random per generation —
@@ -104,9 +151,17 @@ def build_all():
         signature=sig.signature[64:] + sig.signature[:64],
     )
     pq_only = _pq_only(victim, ORIGINAL_TEXT)
+    attacker = generate_hybrid_keypair()
+    bob = generate_hybrid_keypair()
+    splice = _sign_mixed(
+        TAMPERED_TEXT, victim.ed_private_key, attacker.ml_secret_key,
+        hybrid_signer_id(victim.ed_public_bytes, attacker.ml_public_key),
+    )
+    multisig = _multisig(ORIGINAL_TEXT, [victim, bob])
     return victim, {
         "genuine": genuine, "forged": forged, "downgraded": downgraded,
         "swapped": swapped, "pq_only": pq_only,
+        "splice": splice, "multisig": multisig,
     }
 
 

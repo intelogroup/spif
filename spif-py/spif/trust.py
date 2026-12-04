@@ -32,6 +32,7 @@ import hashlib
 import json
 import struct
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -549,6 +550,7 @@ def verify_artifact(
     known_keys: dict[str, str] | None = None,
     require_pq: bool | None = None,
     expected_signer: str | None = None,
+    expected_signers: Iterable[str] | None = None,
     expected_algorithm: str | None = None,
 ) -> VerificationReport:
     """Verify an artifact end-to-end and report trust, not just signatures.
@@ -586,6 +588,18 @@ def verify_artifact(
         signer-id identity; for a hybrid entry the pin covers both
         key components — see spif.pq_hybrid.signer_matches_pin). A
         mismatch is INVALID. With no pin supplied, no pin is applied.
+    expected_signers : iterable of str, optional
+        Consumer signer-SET pin: the artifact's full attested signer
+        set must equal this set EXACTLY — every entry must match some
+        pinned signer (same identity rule as ``expected_signer``) and
+        every pinned signer must attest. A subset pin (an attesting
+        signer is unpinned), a superset pin (a pinned signer did not
+        attest), or any entry matching no pin is INVALID. This is the
+        multisig form of the pin: a single ``expected_signer`` cannot
+        express "exactly these two signers". When both
+        ``expected_signer`` and ``expected_signers`` are supplied, BOTH
+        are enforced and any mismatch is INVALID (fail closed). With
+        neither supplied, no signer pin is applied.
 
     The report echoes the applied mode in ``gate_mode`` and carries the
     per-signature component outcomes in ``legs_verified`` plus each
@@ -742,6 +756,41 @@ def verify_artifact(
                 "algorithm": sig.algorithm,
                 "legs": {"ed25519": ed_outcome},
             })
+        if expected_signers is not None:
+            # Signer-SET pin: the attested signer set must equal the
+            # pinned set exactly (see the parameter docs). Checked
+            # after the per-entry loop because exact-set equality is
+            # a property of the whole attestation, not of any single
+            # entry. Entries are matched to pins with the same
+            # material rule as the singular pin, so a spliced entry
+            # matches no genuine pin (and the victim's pin is left
+            # unattested) — the round-2 splice fails here on both
+            # directions of the comparison.
+            pins = list(dict.fromkeys(expected_signers))
+            matched_pins = {
+                pin
+                for pin in pins
+                if any(
+                    signer_matches_pin(sig.algorithm, sig.signer, pin, known_keys)
+                    for sig in sigs
+                )
+            }
+            for sig in sigs:
+                if not any(
+                    signer_matches_pin(sig.algorithm, sig.signer, pin, known_keys)
+                    for pin in pins
+                ):
+                    report.errors.append(
+                        "signer set pin mismatch: an attesting entry "
+                        "is not in the expected signer set"
+                    )
+                    any_invalid = True
+            if matched_pins != set(pins):
+                report.errors.append(
+                    "signer set pin mismatch: an expected signer did "
+                    "not attest this artifact"
+                )
+                any_invalid = True
         if any_invalid:
             report.signature_status = "invalid"
             report.trust_status = TRUST_INVALID

@@ -1,6 +1,6 @@
 //! Round 2, Leg B — Rust parity for the Ed25519-break verification.
 //!
-//! The five artifacts in tests/fixtures/r2 were produced by the
+//! The seven artifacts in tests/fixtures/r2 were produced by the
 //! Python reference implementation (spif-py/tests/gen_r2_artifacts.py)
 //! under the round-1/round-2 threat model (Ed25519 assumed broken,
 //! ML-DSA-65 sound). The Python verdict table over these exact bytes
@@ -15,6 +15,8 @@
 //!   downgraded  classical VALID        require_pq VALID
 //!   swapped     classical INVALID      require_pq INVALID
 //!   pq_only     classical UNVERIFIABLE require_pq VALID
+//!   splice      classical VALID        require_pq VALID   (unpinned)
+//!   multisig    classical VALID        require_pq VALID
 
 use spif_rust::reader::SPIFReader;
 use spif_rust::trust::*;
@@ -103,6 +105,25 @@ fn parity_pq_only_artifact() {
     assert_eq!(
         verdicts("pq_only.spif"),
         (TRUST_UNVERIFIABLE.to_string(), TRUST_VALID.to_string())
+    );
+}
+
+#[test]
+fn parity_splice_unpinned_valid_both_modes() {
+    // Round 2 Leg A: unpinned, the cross-key splice verifies in both
+    // gate modes — the exposure the signer pins close (the pinned
+    // verdicts are asserted in pq_hardening.rs).
+    assert_eq!(
+        verdicts("splice.spif"),
+        (TRUST_VALID.to_string(), TRUST_VALID.to_string())
+    );
+}
+
+#[test]
+fn parity_multisig_valid_both_modes() {
+    assert_eq!(
+        verdicts("multisig.spif"),
+        (TRUST_VALID.to_string(), TRUST_VALID.to_string())
     );
 }
 

@@ -1213,6 +1213,14 @@ pub struct VerifyOptions {
     /// must match it (both key components for a hybrid entry — see
     /// `signer_matches_pin`) or the entry is INVALID.
     pub expected_signer: Option<String>,
+    /// Consumer signer-SET pin: when set, the artifact's full
+    /// attested signer set must equal this set EXACTLY — every entry
+    /// must match some pinned signer (same identity rule as
+    /// `expected_signer`) and every pinned signer must attest. A
+    /// subset or superset pin is INVALID. When both this and
+    /// `expected_signer` are set, BOTH are enforced. Mirrors the
+    /// `expected_signers` argument of `spif.trust.verify_artifact`.
+    pub expected_signers: Option<Vec<String>>,
     /// Consumer algorithm pin: when set, EVERY signature entry's
     /// algorithm label must equal it or the entry is INVALID.
     pub expected_algorithm: Option<String>,
@@ -1232,6 +1240,7 @@ impl Default for VerifyOptions {
             require_pq: true,
             classical: false,
             expected_signer: None,
+            expected_signers: None,
             expected_algorithm: None,
         }
     }
@@ -1376,6 +1385,54 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
                     verified += 1;
                 }
             } else {
+                any_invalid = true;
+            }
+        }
+        if let Some(pins) = &opts.expected_signers {
+            // Signer-SET pin: the attested signer set must equal the
+            // pinned set exactly (see VerifyOptions docs). Checked
+            // after the per-entry loop because exact-set equality is
+            // a property of the whole attestation. Entries are
+            // matched to pins with the same material rule as the
+            // singular pin, so a spliced entry matches no genuine
+            // pin (and the victim's pin is left unattested).
+            // Mirrors spif-py's verify_artifact.
+            let matched: HashSet<&String> = pins
+                .iter()
+                .filter(|pin| {
+                    sigs.iter().any(|sig| {
+                        signer_matches_pin(
+                            &sig.algorithm,
+                            &sig.signer,
+                            pin,
+                            &opts.known_keys,
+                        )
+                    })
+                })
+                .collect();
+            for sig in &sigs {
+                if !pins.iter().any(|pin| {
+                    signer_matches_pin(
+                        &sig.algorithm,
+                        &sig.signer,
+                        pin,
+                        &opts.known_keys,
+                    )
+                }) {
+                    report.errors.push(
+                        "signer set pin mismatch: an attesting entry \
+                         is not in the expected signer set"
+                            .to_string(),
+                    );
+                    any_invalid = true;
+                }
+            }
+            if pins.iter().any(|p| !matched.contains(p)) {
+                report.errors.push(
+                    "signer set pin mismatch: an expected signer did \
+                     not attest this artifact"
+                        .to_string(),
+                );
                 any_invalid = true;
             }
         }
