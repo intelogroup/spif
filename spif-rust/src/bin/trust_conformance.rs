@@ -5,7 +5,7 @@
 //!
 //!   trust_conformance verify <artifact.spif>
 //!       [--revocation-file F] [--tsa-keys F] [--known-keys F]
-//!       [--bundle F ...]
+//!       [--bundle F ...] [--require-pq] [--classical]
 //!       Prints the verification report as JSON with the same fields the
 //!       Python adapter produces: {trust_status, signature_status,
 //!       timestamp_status, forged_revocations, references:[{kind,status}]}.
@@ -139,6 +139,9 @@ fn cmd_verify(args: &[String]) -> i32 {
             }
             "--require-pq" => {
                 opts.require_pq = true;
+            }
+            "--classical" => {
+                opts.classical = true;
             }
             "--bundle" => {
                 i += 1;

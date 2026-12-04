@@ -41,7 +41,17 @@ fn vector(rel: &str) -> Vec<u8> {
 }
 
 fn verify(data: &[u8]) -> spif_rust::trust::VerificationReport {
-    verify_artifact(data, &VerifyOptions::default())
+    // Round-3: this suite pins the classical gate's verdicts. Since
+    // the PQ hardening, VerifyOptions::default() is the PQ-required
+    // policy, so the classical gate is requested explicitly.
+    verify_artifact(
+        data,
+        &VerifyOptions {
+            require_pq: false,
+            classical: true,
+            ..VerifyOptions::default()
+        },
+    )
 }
 
 fn read(data: &[u8]) -> anyhow::Result<spif_rust::types::SPIFDocument> {

@@ -84,7 +84,7 @@ def _assert_rejected(evil):
 
 def test_canonical_document_still_verifies():
     key, data = _signed()
-    assert verify_artifact(data).trust_status == "VALID"
+    assert verify_artifact(data, require_pq=False).trust_status == "VALID"
     assert SPIFReader.strict().verify_signature(data) is True
 
 

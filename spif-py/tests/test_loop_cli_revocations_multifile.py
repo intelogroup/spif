@@ -59,14 +59,14 @@ def _must_fail_closed(r):
 
 def test_control_two_valid_files_valid(tmp_path):
     f, empty, *_ = _setup(tmp_path)
-    r = runner.invoke(app, ["verify", "--trust", "--revocations", str(empty),
+    r = runner.invoke(app, ["verify", "--trust", "--classical", "--revocations", str(empty),
                             "--revocations", str(empty), str(f)])
     assert r.exit_code == 0 and "VALID" in _out(r), _out(r)
 
 
 def test_control_revoking_plus_empty_revoked(tmp_path):
     f, empty, revoking, *_ = _setup(tmp_path)
-    r = runner.invoke(app, ["verify", "--trust", "--revocations", str(empty),
+    r = runner.invoke(app, ["verify", "--trust", "--classical", "--revocations", str(empty),
                             "--revocations", str(revoking), str(f)])
     assert r.exit_code == 1 and "REVOKED" in _out(r), _out(r)
 

@@ -41,7 +41,7 @@ def _clean_failure(r):
 
 def test_control_genuine_valid(tmp_path):
     f = _setup(tmp_path)
-    r = runner.invoke(app, ["verify", str(f)])
+    r = runner.invoke(app, ["verify", "--classical", str(f)])
     assert r.exit_code == 0 and "VALID" in _out(r), _out(r)
 
 def test_missing_input_plain_fails_closed_cleanly(tmp_path):

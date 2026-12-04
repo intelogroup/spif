@@ -558,7 +558,7 @@ version mandates it.
 **Status update (v1.4):** the hybrid form defined here is now **normative and
 implemented** — see §7.9, which governs the signer encoding, the reader gate modes,
 and the revocation binding wherever this informational text is silent or differs.
-PQ-only (`"ml-dsa-65"`) signing remains spec-only in v1.4 (§7.9.5).
+PQ-only (`"ml-dsa-65"`) signing is likewise implemented (§7.9.5).
 
 **Rationale.** Ed25519 is a classical elliptic-curve scheme. A sufficiently capable quantum
 computer breaks it retroactively — an adversary can record a signed `.spif` document today and
@@ -701,8 +701,7 @@ self-contained, offline verification with no key lookup:
   raw bytes. Hybrid writers MUST use this self-describing form. A verifier
   holding only the artifact MUST be able to verify both components.
 - A **PQ-only** entry's `signer` field is the base64 encoding of the raw
-  1952-byte ML-DSA-65 public key (relevant to readers per §7.9.2; PQ-only
-  signing itself is not implemented in v1.4, §7.9.5).
+  1952-byte ML-DSA-65 public key (§7.9.5).
 
 Measured cost of this encoding (reference implementation, medians of 50):
 a hybrid artifact is **+5,925 bytes** over its ed25519-signed equivalent
@@ -718,12 +717,24 @@ form is the interoperable default.
 
 #### 7.9.2 Reader gate modes
 
-A reader operates in exactly one of two gate modes:
+A verifier selects one of three gate settings. (The v1.4 text named
+two modes, with classical as the default. The selection below is the
+hardened form implemented after the v1.4 release: the default moved
+to the PQ-required policy, and the two v1.4 modes remain available as
+explicit selections.)
 
-- **classical** (default): PQ components are not checked.
-- **require_pq**: PQ components are checked strictly.
+- **default (PQ-required policy)**: PQ-bearing entries are gated
+  exactly as under require_pq. A classical-only (`"ed25519"`) entry
+  does NOT satisfy the policy: its signature is still checked — a bad
+  signature is INVALID — but a genuine one is reported UNVERIFIABLE,
+  never VALID.
+- **require_pq**: PQ components are checked strictly, per the table
+  below; a classical-only entry is verified classically.
+- **classical** (explicit opt-out): PQ components are not checked; a
+  hybrid entry is assessed by its ed25519 component, and a PQ-only
+  entry is UNVERIFIABLE.
 
-Per signature entry, by `algorithm`:
+Per signature entry, by `algorithm`, under the two explicit gates:
 
 | `algorithm` | classical | require_pq |
 |---|---|---|
@@ -731,10 +742,15 @@ Per signature entry, by `algorithm`:
 | `"ed25519+ml-dsa-65"` | the **ed25519 component** is verified (the §7.5 backward-compatibility rule: classical-only readers treat the document as signed exactly as today) | **both** components MUST verify; failure of either is INVALID |
 | `"ml-dsa-65"` | **unverifiable** — an unsupported-algorithm status | ML-DSA-65 verification (for readers with an ML-DSA implementation) |
 
-Rules that apply in both modes:
+Under the default policy, the require_pq column applies to the
+`"ed25519+ml-dsa-65"` and `"ml-dsa-65"` rows; the `"ed25519"` row is
+replaced by the default-policy rule above (genuine → UNVERIFIABLE,
+bad → INVALID).
+
+Rules that apply under every gate setting:
 
 - A hybrid entry whose `signature` is not exactly 3373 bytes is malformed
-  and MUST be reported **INVALID** in both modes: it does not carry the
+  and MUST be reported **INVALID** under every gate setting: it does not carry the
   registered components in the registered shape, so there is no classical
   component to fall back to. (An ed25519-only signature relabelled
   `"ed25519+ml-dsa-65"` is exactly this case.)
@@ -751,6 +767,17 @@ Rules that apply in both modes:
   document-level outcome follows the verifier's existing aggregation
   (any INVALID entry poisons the result; otherwise any UNVERIFIABLE
   entry makes it UNVERIFIABLE).
+
+**Consumer pins.** A verifier MAY supply two consumer pins,
+`expected_signer` and `expected_algorithm`. When a pin is supplied,
+EVERY signature entry must match it: an entry whose `algorithm`
+label differs from `expected_algorithm`, or whose signer does not
+match `expected_signer`, is INVALID. The signer pin uses the
+signer-id identity of §7.9.1; for a hybrid entry the pin covers
+BOTH key components, so a composite key assembled from one signer's
+ed25519 component and another signer's ML-DSA-65 component matches
+neither signer's pin. Pins are opt-in: with no pin supplied, no pin
+is applied, and gate behaviour is exactly as above.
 
 #### 7.9.3 Hybrid key management
 
@@ -788,14 +815,17 @@ algorithm, over the same canonical-CBOR statement body §7.7 defines:
   in the artifact's signature entry (for hybrid signers, the §7.9.1
   self-describing form), so the §7.7 signer-match check is unchanged.
 
-#### 7.9.5 Scope: PQ-only signing stays spec-only
+#### 7.9.5 Scope: PQ-only signing
 
-Hybrid is the implemented PQ mode of v1.4. Writers MUST NOT emit
-`"ml-dsa-65"` (PQ-only) primary or MULTISIG signatures in v1.4: the value
-stays registered (§7.5) and readers treat such entries per §7.9.2, but no
-conforming v1.4 writer produces them. The §7.6 re-attestation flow
-(appending a PQ MULTISIG entry to a historical document) likewise remains
-guidance, not implemented behaviour, in v1.4.
+PQ-only signing is implemented. A writer MAY emit `"ml-dsa-65"`
+(PQ-only) primary signatures: the reference implementation's
+`sign_document_pq_only` produces them with the §7.9.1 self-describing
+signer form (the base64 raw ML-DSA-65 public key), and readers treat
+such entries per §7.9.2. (The v1.4 text held PQ-only signing
+spec-only — writers were told not to emit `"ml-dsa-65"` signatures;
+that restriction is lifted.) The §7.6 re-attestation flow
+(appending a PQ MULTISIG entry to a historical document) remains
+guidance, not implemented behaviour.
 
 ---
 

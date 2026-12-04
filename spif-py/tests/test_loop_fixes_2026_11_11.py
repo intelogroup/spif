@@ -465,25 +465,25 @@ def test_trust_revocation_file_fails_closed(tmp_path):
         payload=[Node(id="n1", type="text", value="hello world")],
         provenance=Provenance(source_model="test-model", timestamp_ms=TS))
     signed = sign_document(doc, key)
-    assert verify_artifact(signed).trust_status == TRUST_VALID
+    assert verify_artifact(signed, require_pq=False).trust_status == TRUST_VALID
     # Missing explicitly supplied file: not VALID.
-    report = verify_artifact(signed, revocation_file=tmp_path / "absent.json")
+    report = verify_artifact(signed, revocation_file=tmp_path / "absent.json", require_pq=False)
     assert report.trust_status == TRUST_UNVERIFIABLE
     # Corrupt file: not VALID, error surfaced.
     stmt = create_revocation(signed, key, reason="compromised")
     path = tmp_path / "revocations.json"
     save_revocation_list([stmt], path)
     path.write_text(path.read_text()[:20])
-    report = verify_artifact(signed, revocation_file=path)
+    report = verify_artifact(signed, revocation_file=path, require_pq=False)
     assert report.errors
     assert report.trust_status != TRUST_VALID
     # Wrong-shape file: not VALID.
     path.write_text(json.dumps({"unexpected": []}))
-    report = verify_artifact(signed, revocation_file=path)
+    report = verify_artifact(signed, revocation_file=path, require_pq=False)
     assert report.trust_status != TRUST_VALID
     # Control: a valid revocation file still marks the artifact REVOKED.
     save_revocation_list([stmt], path)
-    report = verify_artifact(signed, revocation_file=path)
+    report = verify_artifact(signed, revocation_file=path, require_pq=False)
     assert report.trust_status == TRUST_REVOKED
 
 
@@ -494,10 +494,10 @@ def test_inline_revocations_wrong_types_counted_not_raised():
         provenance=Provenance(source_model="m", timestamp_ms=TS))
     signed = sign_document(doc, _data_key)
     for bad in ["not-a-statement", 12345, None]:
-        report = verify_artifact(signed, revocations=[bad])
+        report = verify_artifact(signed, revocations=[bad], require_pq=False)
         assert report.forged_revocations >= 1
         assert report.errors
-    report = verify_artifact(signed, revocations=[{"bogus": True}])
+    report = verify_artifact(signed, revocations=[{"bogus": True}], require_pq=False)
     assert report.trust_status == TRUST_VALID
     assert report.forged_revocations >= 1
 
@@ -541,7 +541,7 @@ def test_cli_verify_multisig_parity(tmp_path):
     k1, k2 = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
     genuine = tmp_path / "multi.spif"
     genuine.write_bytes(_multisig_doc([k1, k2]))
-    result = runner.invoke(app, ["verify", str(genuine)])
+    result = runner.invoke(app, ["verify", "--classical", str(genuine)])
     assert result.exit_code == 0
     assert "VALID" in result.output
 

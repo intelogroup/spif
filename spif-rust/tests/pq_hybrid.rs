@@ -31,7 +31,14 @@ fn fixture(rel: &str) -> PathBuf {
 }
 
 fn classical() -> VerifyOptions {
-    VerifyOptions::default()
+    // Round-3: the classical gate, requested explicitly — since the
+    // PQ hardening, VerifyOptions::default() is the PQ-required
+    // policy (this helper's old body).
+    VerifyOptions {
+        require_pq: false,
+        classical: true,
+        ..VerifyOptions::default()
+    }
 }
 
 fn require_pq() -> VerifyOptions {

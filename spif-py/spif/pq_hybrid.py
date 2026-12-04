@@ -34,10 +34,11 @@ touching format logic. If the backend is not installed,
 unverifiable — it never silently degrades a hybrid signature to its
 ed25519 component outside classical mode.
 
-PQ-only *signing* is not implemented (SPEC §7.9.5): no public function
-here emits an ``ml-dsa-65`` signature entry. Verification of PQ-only
-entries in require_pq mode IS implemented, so artifacts from future
-PQ-only writers are checkable.
+PQ-only signing (:func:`sign_document_pq_only`) emits an
+``ml-dsa-65`` signature entry whose signer is the §7.9.1 base64 raw
+ML-DSA-65 public key. Verification of PQ-only entries in require_pq
+mode is implemented in the same gate assessment, so PQ-only artifacts
+are checkable by any v1.4 verifier.
 """
 
 from __future__ import annotations
@@ -82,6 +83,8 @@ __all__ = [
     "HybridKeyPair",
     "generate_hybrid_keypair",
     "sign_document_hybrid",
+    "sign_document_pq_only",
+    "signer_matches_pin",
     "PQAssessment",
     "assess_pq_entry",
     "verify_pq_entry",
@@ -403,6 +406,117 @@ def sign_document_hybrid(
     return writer.encode(doc)
 
 
+def sign_document_pq_only(
+    doc: SPIFDocument,
+    ml_dsa_secret_key: bytes,
+    ml_dsa_public_key: bytes,
+    signer_id: str | None = None,
+) -> bytes:
+    """
+    Sign ``doc`` with the PQ-only ``ml-dsa-65`` algorithm and return
+    the encoded artifact bytes.
+
+    Mirrors :func:`sign_document_hybrid`'s two-pass encode: a dummy
+    ML-DSA-65 signature of the correct length locks the document
+    structure, then the real signature is computed over the bytes
+    preceding the SIGNATURE chunk (the §7.2 signing body).
+
+    ``signer_id`` defaults to the §7.9.1 self-describing form (the raw
+    ML-DSA-65 public key, base64), which keeps verification fully
+    offline. ``doc`` is mutated in place (its ``signature`` is set),
+    matching ``sign_document``'s behavior.
+    """
+    if len(ml_dsa_public_key) != ML_DSA_65_PUBLIC_KEY_LEN:
+        raise ValueError("ml_dsa_public_key must be 1952 bytes (ML-DSA-65)")
+    if len(ml_dsa_secret_key) != ML_DSA_65_SECRET_KEY_LEN:
+        raise ValueError("ml_dsa_secret_key must be 4032 bytes (ML-DSA-65)")
+
+    if signer_id is None:
+        signer_id = base64.b64encode(ml_dsa_public_key).decode("ascii")
+
+    writer = SPIFWriter()
+    doc.signature = Signature(
+        algorithm=PQ_ONLY_ALGORITHM,
+        signer=signer_id,
+        signature=b"\x00" * ML_DSA_65_SIG_LEN,
+    )
+    dummy = writer.encode(doc)
+
+    offset = len(MAGIC) + 2
+    sig_offset = None
+    while offset < len(dummy):
+        chunk_type, length = struct.unpack_from(">BI", dummy, offset)
+        if chunk_type == CHUNK_SIGNATURE:
+            sig_offset = offset
+            break
+        if chunk_type == 0xFF:
+            break
+        offset += 5 + length
+    if sig_offset is None:
+        raise RuntimeError("could not locate SIGNATURE chunk in encoded document")
+
+    body_to_sign = dummy[:sig_offset]
+    signature = ml_dsa_65_sign(ml_dsa_secret_key, body_to_sign)
+    assert len(signature) == ML_DSA_65_SIG_LEN
+
+    doc.signature = Signature(
+        algorithm=PQ_ONLY_ALGORITHM,
+        signer=signer_id,
+        signature=signature,
+    )
+    return writer.encode(doc)
+
+
+# ---------------------------------------------------------------------------
+# Signer pinning (consumer-side binding)
+# ---------------------------------------------------------------------------
+
+def _pin_material(
+    algorithm: str,
+    signer: str,
+    known_keys: dict[str, str] | None,
+) -> tuple[bytes | None, bytes | None] | None:
+    """The (ed25519_pk, ml_dsa_pk) key material a signer id resolves
+    to, for pin comparison; None when nothing usable resolves."""
+    if algorithm in (HYBRID_ALGORITHM, PQ_ONLY_ALGORITHM):
+        return resolve_signer_keys(algorithm, signer, known_keys)
+    if algorithm == "ed25519":
+        candidates: list[str] = []
+        if known_keys and signer in known_keys:
+            candidates.append(known_keys[signer])
+        candidates.append(signer)
+        for text in candidates:
+            raw = _b64decode_or_none(text)
+            if raw is not None and len(raw) == _ED25519_PK_LEN:
+                return raw, None
+        return None
+    return None
+
+
+def signer_matches_pin(
+    algorithm: str,
+    signer: str,
+    expected_signer: str,
+    known_keys: dict[str, str] | None = None,
+) -> bool:
+    """True iff an entry's signer satisfies a consumer's signer pin.
+
+    The pin is the codebase's own identity representation: a signer id
+    (the self-describing §7.9.1 form, or an id whose key material the
+    caller provisioned in ``known_keys``). A match is exact signer-id
+    equality, or equality of the resolved key material — for a hybrid
+    entry the (ed25519, ML-DSA-65) pair, so a pin of a signer's
+    genuine composite key covers BOTH components and a spliced signer
+    field (one signer's ed25519 half, another's ML-DSA half) does not
+    match it.
+    """
+    if signer == expected_signer:
+        return True
+    entry = _pin_material(algorithm, signer, known_keys)
+    expected = _pin_material(algorithm, expected_signer, known_keys)
+    return entry is not None and expected is not None and entry == expected
+
+
 # ---------------------------------------------------------------------------
 # Gate-mode assessment (SPEC §7.9.2) — the one PQ entry check
 # ---------------------------------------------------------------------------
@@ -428,8 +542,10 @@ def assess_pq_entry(
     signature: bytes,
     body: bytes,
     *,
-    require_pq: bool = False,
+    require_pq: bool | None = None,
     known_keys: dict[str, str] | None = None,
+    expected_signer: str | None = None,
+    expected_algorithm: str | None = None,
 ) -> PQAssessment:
     """Assess one hybrid or PQ-only signature entry under a gate mode.
 
@@ -444,7 +560,34 @@ def assess_pq_entry(
     PQ-only entries: **unverifiable in classical mode** regardless of
     keys or backend ("invisible, not invalid", §7.9.2); verified with
     ML-DSA-65 in require_pq mode when key and backend are available.
+
+    ``require_pq`` is tri-state: None (the default) selects the
+    require_pq gate; pass False explicitly for the classical gate.
+
+    ``expected_signer`` / ``expected_algorithm`` are consumer pins:
+    when supplied, an entry whose algorithm label or signer does not
+    match the pin exactly is **invalid** (see :func:`signer_matches_pin`
+    — a hybrid pin covers both key components). Pins are checked
+    before any cryptographic work.
     """
+    if expected_algorithm is not None and algorithm != expected_algorithm:
+        return PQAssessment(
+            "invalid",
+            f"algorithm pin mismatch: expected {expected_algorithm!r}, "
+            f"entry carries {algorithm!r}",
+            legs={"ed25519": "not-checked", "ml-dsa-65": "not-checked"},
+        )
+    if expected_signer is not None and not signer_matches_pin(
+        algorithm, signer, expected_signer, known_keys
+    ):
+        return PQAssessment(
+            "invalid",
+            "signer pin mismatch: entry signer does not match the "
+            "pinned signer (key material, both components for a "
+            "hybrid entry)",
+            legs={"ed25519": "not-checked", "ml-dsa-65": "not-checked"},
+        )
+    require_pq = True if require_pq is None else require_pq
     if algorithm == HYBRID_ALGORITHM:
         if len(signature) != HYBRID_SIG_LEN:
             return PQAssessment(
@@ -559,14 +702,18 @@ def verify_pq_entry(
     signature: bytes,
     body: bytes,
     *,
-    require_pq: bool = False,
+    require_pq: bool | None = None,
     known_keys: dict[str, str] | None = None,
+    expected_signer: str | None = None,
+    expected_algorithm: str | None = None,
 ) -> str:
     """The status half of :func:`assess_pq_entry`:
     "valid" | "invalid" | "unverifiable"."""
     return assess_pq_entry(
         algorithm, signer, signature, body,
         require_pq=require_pq, known_keys=known_keys,
+        expected_signer=expected_signer,
+        expected_algorithm=expected_algorithm,
     ).status
 
 

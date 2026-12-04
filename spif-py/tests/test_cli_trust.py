@@ -61,7 +61,7 @@ def _out(result) -> str:
 
 def test_legacy_verify_valid(tmp_path):
     _key, path = _signed_file(tmp_path)
-    result = runner.invoke(app, ["verify", str(path)])
+    result = runner.invoke(app, ["verify", "--classical", str(path)])
     assert result.exit_code == 0
     assert _out(result).startswith("VALID")
 
@@ -89,7 +89,7 @@ def test_legacy_verify_tampered_exit_1(tmp_path):
 
 def test_trust_flag_valid_report(tmp_path):
     _key, path = _signed_file(tmp_path)
-    result = runner.invoke(app, ["verify", "--trust", str(path)])
+    result = runner.invoke(app, ["verify", "--trust", "--classical", str(path)])
     assert result.exit_code == 0
     out = _out(result)
     assert "VALID" in out and "trust report" in out
@@ -110,7 +110,7 @@ def test_trust_embedded_revocation_reports_revoked(tmp_path):
     data = attach_revocations(
         path.read_bytes(), [create_revocation(path.read_bytes(), key)])
     path.write_bytes(data)
-    result = runner.invoke(app, ["verify", "--trust", str(path)])
+    result = runner.invoke(app, ["verify", "--trust", "--classical", str(path)])
     assert result.exit_code == 1
     out = _out(result)
     assert "REVOKED" in out
@@ -124,7 +124,7 @@ def test_trust_revocation_file_flag(tmp_path):
     list_path = tmp_path / "revocations.json"
     save_revocation_list([stmt], list_path)
     result = runner.invoke(
-        app, ["verify", "--revocations", str(list_path), str(path)])
+        app, ["verify", "--classical", "--revocations", str(list_path), str(path)])
     assert result.exit_code == 1
     assert "REVOKED" in _out(result)
 
@@ -136,7 +136,7 @@ def test_trust_forged_revocation_count_printed(tmp_path):
     list_path = tmp_path / "forged.json"
     save_revocation_list([forged], list_path)
     result = runner.invoke(
-        app, ["verify", "--revocations", str(list_path), str(path)])
+        app, ["verify", "--classical", "--revocations", str(list_path), str(path)])
     assert result.exit_code == 0  # artifact itself stays VALID
     assert "forged revocations: 1" in _out(result)
 
@@ -147,12 +147,12 @@ def test_trust_timestamp_verified_and_unverified(tmp_path):
     anchor = create_timestamp_anchor(path.read_bytes(), tsa)
     path.write_bytes(attach_timestamp(path.read_bytes(), anchor))
 
-    result = runner.invoke(app, ["verify", "--trust", str(path)])
+    result = runner.invoke(app, ["verify", "--trust", "--classical", str(path)])
     assert result.exit_code == 0
     assert "timestamp: unverified" in _out(result)
 
     result = runner.invoke(app, [
-        "verify", "--tsa-key", f"{anchor.authority}={_b64(tsa)}", str(path)])
+        "verify", "--classical", "--tsa-key", f"{anchor.authority}={_b64(tsa)}", str(path)])
     assert result.exit_code == 0
     assert "timestamp: verified" in _out(result)
 
@@ -167,7 +167,7 @@ def test_trust_bundle_resolution_reported(tmp_path):
     down = _write(tmp_path, "down.spif",
                   sign_document(_doc("derived", refs=[NodeRef(ref)]), down_key))
 
-    result = runner.invoke(app, ["verify", "--trust", str(down)])
+    result = runner.invoke(app, ["verify", "--trust", "--classical", str(down)])
     assert result.exit_code == 0
     assert "1 cross-document (0 resolved, 1 unresolved)" in _out(result)
 
@@ -175,7 +175,7 @@ def test_trust_bundle_resolution_reported(tmp_path):
     bundle_dir.mkdir()
     (bundle_dir / "up.spif").write_bytes(SPIFWriter().encode(up))
     result = runner.invoke(
-        app, ["verify", "--bundle", str(bundle_dir), str(down)])
+        app, ["verify", "--classical", "--bundle", str(bundle_dir), str(down)])
     assert result.exit_code == 0
     assert "1 cross-document (1 resolved, 0 unresolved)" in _out(result)
 
@@ -207,7 +207,7 @@ def test_trust_known_key_for_url_signer(tmp_path):
     assert "UNVERIFIABLE" in _out(result)  # key cannot be resolved
 
     result = runner.invoke(app, [
-        "verify", "--known-key",
+        "verify", "--classical", "--known-key",
         f"https://keys.example.test/k.pub={_b64(key)}", str(path)])
     assert result.exit_code == 0
     assert "VALID" in _out(result)

@@ -68,19 +68,19 @@ def _run_with_value(tmp_path, value):
 
 def test_control_no_revocations_valid(tmp_path):
     f, *_ = _setup(tmp_path)
-    r = runner.invoke(app, ["verify", "--trust", str(f)])
+    r = runner.invoke(app, ["verify", "--trust", "--classical", str(f)])
     assert r.exit_code == 0 and "VALID" in _out(r), _out(r)
 
 
 def test_control_empty_revocation_file_valid(tmp_path):
     f, empty, *_ = _setup(tmp_path)
-    r = runner.invoke(app, ["verify", "--trust", "--revocations", str(empty), str(f)])
+    r = runner.invoke(app, ["verify", "--trust", "--classical", "--revocations", str(empty), str(f)])
     assert r.exit_code == 0 and "VALID" in _out(r), _out(r)
 
 
 def test_control_revoking_file_revoked(tmp_path):
     f, _, revoking, _ = _setup(tmp_path)
-    r = runner.invoke(app, ["verify", "--trust", "--revocations", str(revoking), str(f)])
+    r = runner.invoke(app, ["verify", "--trust", "--classical", "--revocations", str(revoking), str(f)])
     assert r.exit_code == 1 and "REVOKED" in _out(r), _out(r)
 
 

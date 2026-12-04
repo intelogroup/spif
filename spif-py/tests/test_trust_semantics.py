@@ -170,7 +170,7 @@ class TestPinnedKeystoreTrust:
     def test_control_pinned_named_signer_valid(self):
         victim = generate_key()
         data = sign_document(_doc(), victim, signer_id=PINNED_ID)
-        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)})
+        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)}, require_pq=False)
         assert r.trust_status == "VALID", r
         assert r.signers == [PINNED_ID]
 
@@ -194,7 +194,7 @@ class TestPinnedKeystoreTrust:
         attacker = generate_key()
         # Attacker signs under their OWN self-describing id (default).
         data = sign_document(_doc("attacker fact"), attacker)
-        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)})
+        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)}, require_pq=False)
         # The document verifies on its own terms (known_keys resolves,
         # it does not allowlist) — but the report must disclose the
         # actual signer, never the pinned id.
@@ -238,7 +238,7 @@ class TestStructuredVerdictFields:
     def test_pinned_signer_trust_and_legs(self):
         victim = generate_key()
         data = sign_document(_doc(), victim, signer_id=PINNED_ID)
-        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)})
+        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)}, require_pq=False)
         assert r.trust_status == "VALID", r
         assert r.gate_mode == "classical"
         assert r.signer_trust == {PINNED_ID: "pinned"}
@@ -252,7 +252,7 @@ class TestStructuredVerdictFields:
         victim = generate_key()
         attacker = generate_key()
         data = sign_document(_doc("attacker fact"), attacker)
-        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)})
+        r = verify_artifact(data, known_keys={PINNED_ID: _pub_b64(victim)}, require_pq=False)
         assert r.trust_status == "VALID", r
         # The identity came from the document itself, not from a pin —
         # and the report discloses whose identity it actually is.
@@ -268,7 +268,7 @@ class TestStructuredVerdictFields:
             _doc(), pair.ed_private_key, pair.ml_secret_key, pair.ml_public_key)
         signer = pair.signer_id
 
-        r = verify_artifact(data)  # classical gate mode
+        r = verify_artifact(data, require_pq=False)  # classical gate mode
         assert r.trust_status == "VALID", r
         assert r.gate_mode == "classical"
         assert r.legs_verified == [{

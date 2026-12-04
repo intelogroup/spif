@@ -57,7 +57,7 @@ def _clean(r):
 
 def test_control_verify_valid(tmp_path):
     f, _, _ = _setup(tmp_path)
-    r = runner.invoke(app, ["verify", str(f)])
+    r = runner.invoke(app, ["verify", "--classical", str(f)])
     assert r.exit_code == 0 and "VALID" in _out(r), _out(r)
 
 

@@ -60,7 +60,14 @@ def report_fields(report) -> dict:
 
 def verify_with_spif_py(case: dict) -> dict:
     """Adapter: run one manifest case through spif-py and return the
-    report fields the manifest asserts on."""
+    report fields the manifest asserts on.
+
+    The kit's expected fields are the classical-gate verdicts (the
+    require_pq gate has its own adapter, verify_with_pq_hybrid), so
+    the classical gate is requested explicitly: since the v1.4
+    hardening the verify_artifact DEFAULT is the PQ-required policy,
+    under which the kit's classical cases would report UNVERIFIABLE
+    instead of their pinned verdicts."""
     data = (HERE / case["artifact"]).read_bytes()
     inputs = case.get("inputs", {})
     kwargs = {}
@@ -70,7 +77,7 @@ def verify_with_spif_py(case: dict) -> dict:
         kwargs["tsa_keys"] = json.loads((HERE / inputs["tsa_keys"]).read_text())
     if "bundle" in inputs:
         kwargs["bundle"] = [(HERE / p).read_bytes() for p in inputs["bundle"]]
-    return report_fields(verify_artifact(data, **kwargs))
+    return report_fields(verify_artifact(data, require_pq=False, **kwargs))
 
 
 class CaseBlocked(Exception):
@@ -124,8 +131,13 @@ def rust_conformance_binary() -> Path | None:
 
 
 # Cases that must agree between spif-py and the Rust trust_conformance
-# binary, field for field. All are input-free (the binary is invoked
-# with no extra flags). 18/19 are the non-canonical SIGNATURE cases of
+# binary, field for field. The kit's expected fields are the
+# classical-gate verdicts, so the binary is invoked with --classical
+# (the classical gate requested explicitly, exactly as the spif-py
+# default adapter does with require_pq=False): since the v1.4
+# hardening the binary's flag-free default is the PQ-required policy,
+# under which the kit's classical cases would report UNVERIFIABLE.
+# 18/19 are the non-canonical SIGNATURE cases of
 # SPIF-RUST-NONCANONICAL-ACCEPT-001; 24 carries the kit's MULTISIG
 # chunk; 01/06/17/20/21 are the agreement controls (valid, revoked,
 # duplicate-key x2, trailing bytes). 26-34 are the wire-0x03
@@ -150,7 +162,8 @@ def run_rust_agreement_check(case: dict) -> tuple[str, str | None]:
         )
     try:
         proc = subprocess.run(
-            [str(binary), "verify", str(HERE / case["artifact"])],
+            [str(binary), "verify", str(HERE / case["artifact"]),
+             "--classical"],
             capture_output=True, text=True, timeout=300,
         )
         if proc.returncode != 0:
@@ -199,7 +212,8 @@ def run_cross_implementation_case(case: dict) -> tuple[str, str | None]:
     # Part A — Rust verifies the Python-produced artifact.
     try:
         proc = subprocess.run(
-            [str(binary), "verify", str(HERE / case["artifact"])],
+            [str(binary), "verify", str(HERE / case["artifact"]),
+             "--classical"],
             capture_output=True, text=True, timeout=300,
         )
         if proc.returncode != 0:
@@ -224,7 +238,8 @@ def run_cross_implementation_case(case: dict) -> tuple[str, str | None]:
                     f"rust sign exited {proc.returncode}: {proc.stderr.strip()}"
                 )
             else:
-                compare("py-verify", report_fields(verify_artifact(out.read_bytes())))
+                compare("py-verify", report_fields(
+                    verify_artifact(out.read_bytes(), require_pq=False)))
     except Exception as e:
         mismatches.append(f"py verify of rust artifact raised: {e!r}")
 

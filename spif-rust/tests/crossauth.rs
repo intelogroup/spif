@@ -188,7 +188,13 @@ fn forged_multi_plus_single() -> Vec<u8> {
 }
 
 fn opts() -> VerifyOptions {
-    VerifyOptions::default()
+    // Round-3: classical gate, requested explicitly — since the PQ
+    // hardening, VerifyOptions::default() is the PQ-required policy.
+    VerifyOptions {
+        require_pq: false,
+        classical: true,
+        ..VerifyOptions::default()
+    }
 }
 
 // --- Co-presence is rejected, both directions ---------------------------

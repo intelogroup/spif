@@ -1,0 +1,398 @@
+"""
+PQ hardening tests (2026-12-04) — the fixes forced by the Ed25519-break
+deep-verification rounds 1 and 2 (evidence:
+goals/scoped-adversarial-learning-loops/hidden_files/evidence/
+2026-12-04-ed25519-break{,-round2}/spif/RESULTS.md).
+
+Threat model (unchanged): Ed25519 fully broken, ML-DSA-65 sound.
+
+  FIX 1 — signer/algorithm pinning: closes the round-2 cross-key
+     splice (which verified on EVERY surface unpinned) and the
+     round-1 downgrade, via consumer pins — not a construction change.
+  FIX 2 — PQ required by default: the tri-state gate. No mode argument
+     (None) = the PQ-required policy (PQ entries gated require_pq;
+     classical-only entries UNVERIFIABLE). Explicit require_pq=True
+     keeps the legacy §7.9.2 gate exactly; explicit require_pq=False
+     is the classical opt-out, exactly as before.
+  FIX 3 — PQ-only writer: sign_document_pq_only, the writing-side
+     half round 1 Leg 5 found missing.
+
+Synthetic keys only, generated in-process. The whole module skips
+when the `pqcrypto` backend is not installed.
+"""
+
+from __future__ import annotations
+
+import base64
+
+import pytest
+
+pytest.importorskip("pqcrypto", reason="PQ backend not installed")
+
+from spif import Node, Provenance, SPIFDocument, SPIFReader, SPIFWriter
+from spif.crypto import sign_document
+from spif.pq_hybrid import (
+    HYBRID_ALGORITHM,
+    HYBRID_SIG_LEN,
+    PQ_ONLY_ALGORITHM,
+    assess_pq_entry,
+    generate_hybrid_keypair,
+    hybrid_sign_message,
+    hybrid_signer_id,
+    sign_document_hybrid,
+    sign_document_pq_only,
+    verify_hybrid_signature,
+)
+import spif.pq_hybrid as pq_hybrid
+from spif.reader import SPIFSignatureError, _find_first_auth_chunk_offset
+from spif.trust import verify_artifact
+from spif.types import Signature
+
+ORIGINAL_TEXT = "attested: payee is Alice, amount 100"
+TAMPERED_TEXT = "attested: payee is Mallory, amount 100000"
+
+
+def _doc(text: str) -> SPIFDocument:
+    return SPIFDocument(
+        payload=[Node(id="n1", type="fact", value=text)],
+        provenance=Provenance(
+            source_model="pq-hardening", timestamp_ms=1_700_000_000_000
+        ),
+    )
+
+
+def _body(data: bytes) -> bytes:
+    return data[: _find_first_auth_chunk_offset(data)]
+
+
+def _with_signature(data: bytes, *, algorithm, signer, signature) -> bytes:
+    doc = SPIFReader().decode(data)
+    doc.signature = Signature(
+        algorithm=algorithm,
+        signer=signer,
+        signature=signature,
+        key_id=doc.signature.key_id,
+    )
+    return SPIFWriter().encode(doc)
+
+
+def _sign_mixed(text, ed_priv, ml_sk, signer_field) -> bytes:
+    """The round-2 splice construction: components produced by
+    whichever private keys the caller supplies, under whichever
+    signer field the caller supplies."""
+    doc = _doc(text)
+    writer = SPIFWriter()
+    doc.signature = Signature(
+        algorithm=HYBRID_ALGORITHM, signer=signer_field,
+        signature=b"\x00" * HYBRID_SIG_LEN,
+    )
+    dummy = writer.encode(doc)
+    body = dummy[: _find_first_auth_chunk_offset(dummy)]
+    doc.signature = Signature(
+        algorithm=HYBRID_ALGORITHM, signer=signer_field,
+        signature=hybrid_sign_message(ed_priv, ml_sk, body),
+    )
+    return writer.encode(doc)
+
+
+@pytest.fixture(scope="module")
+def victim():
+    return generate_hybrid_keypair()
+
+
+@pytest.fixture(scope="module")
+def attacker():
+    return generate_hybrid_keypair()
+
+
+@pytest.fixture(scope="module")
+def original(victim) -> bytes:
+    return sign_document_hybrid(
+        _doc(ORIGINAL_TEXT),
+        victim.ed_private_key, victim.ml_secret_key, victim.ml_public_key,
+    )
+
+
+@pytest.fixture(scope="module")
+def forged(original, victim) -> bytes:
+    """Round-1 transplant forgery: tampered body, Ed25519 component
+    genuinely verifying over it, original ML-DSA component."""
+    tampered_genuine = sign_document_hybrid(
+        _doc(TAMPERED_TEXT),
+        victim.ed_private_key, victim.ml_secret_key, victim.ml_public_key,
+    )
+    orig_sig = SPIFReader().decode(original).signature.signature
+    tamp = SPIFReader().decode(tampered_genuine)
+    forged_sig = tamp.signature.signature[:64] + orig_sig[64:]
+    return _with_signature(
+        tampered_genuine,
+        algorithm=HYBRID_ALGORITHM,
+        signer=tamp.signature.signer,
+        signature=forged_sig,
+    )
+
+
+@pytest.fixture(scope="module")
+def downgraded(original, victim) -> bytes:
+    """Round-1 Leg 3: genuine hybrid stripped to a plain ed25519
+    entry (ed25519 component + ed25519-only signer field)."""
+    sig = SPIFReader().decode(original).signature
+    return _with_signature(
+        original,
+        algorithm="ed25519",
+        signer=base64.b64encode(victim.ed_public_bytes).decode("ascii"),
+        signature=sig.signature[:64],
+    )
+
+
+@pytest.fixture(scope="module")
+def splice(victim, attacker) -> bytes:
+    """Round-2 Leg A threat-model splice: signer field = victim's
+    ed25519 public half + attacker's ML-DSA half; ed component forged
+    (victim's real key, in-test), ML component the attacker's genuine
+    signature. Verifies EVERYWHERE unpinned."""
+    field = hybrid_signer_id(victim.ed_public_bytes, attacker.ml_public_key)
+    return _sign_mixed(
+        TAMPERED_TEXT, victim.ed_private_key, attacker.ml_secret_key, field
+    )
+
+
+@pytest.fixture(scope="module")
+def classical(victim) -> bytes:
+    return sign_document(_doc(ORIGINAL_TEXT), victim.ed_private_key)
+
+
+@pytest.fixture(scope="module")
+def pq_only(victim) -> bytes:
+    return sign_document_pq_only(
+        _doc(ORIGINAL_TEXT), victim.ml_secret_key, victim.ml_public_key
+    )
+
+
+# ---------------------------------------------------------------------------
+# FIX 1 — signer / algorithm pinning
+# ---------------------------------------------------------------------------
+
+class TestFix1Pinning:
+    def test_splice_unpinned_still_verifies(self, splice):
+        """Control: without a pin the splice still verifies — the pin,
+        not a construction change, is what closes it."""
+        assert verify_hybrid_signature(splice) is True
+        assert verify_artifact(splice, require_pq=True).trust_status == "VALID"
+
+    def test_splice_rejected_under_victim_composite_pin_trust(
+        self, splice, victim
+    ):
+        report = verify_artifact(
+            splice, require_pq=True, expected_signer=victim.signer_id
+        )
+        assert report.trust_status == "INVALID"
+
+    def test_splice_rejected_under_victim_pin_assess(self, splice, victim):
+        sig = SPIFReader().decode(splice).signature
+        assessment = assess_pq_entry(
+            sig.algorithm, sig.signer, sig.signature, _body(splice),
+            require_pq=True, expected_signer=victim.signer_id,
+        )
+        assert assessment.status == "invalid"
+
+    def test_splice_rejected_under_victim_pin_reader(self, splice, victim):
+        with pytest.raises(SPIFSignatureError):
+            SPIFReader(require_pq=True).verify_signature(
+                splice, expected_signer=victim.signer_id
+            )
+
+    def test_splice_accepted_under_its_own_spliced_pin(self, splice):
+        """Sanity: the pin compares key material — pinning the spliced
+        field itself (what the artifact claims) matches it."""
+        claimed = SPIFReader().decode(splice).signature.signer
+        report = verify_artifact(
+            splice, require_pq=True, expected_signer=claimed
+        )
+        assert report.trust_status == "VALID"
+
+    def test_genuine_hybrid_under_correct_pins_valid(self, original, victim):
+        report = verify_artifact(
+            original,
+            expected_signer=victim.signer_id,
+            expected_algorithm=HYBRID_ALGORITHM,
+        )
+        assert report.trust_status == "VALID"
+        assert SPIFReader().verify_signature(
+            original,
+            expected_signer=victim.signer_id,
+            expected_algorithm=HYBRID_ALGORITHM,
+        ) is True
+
+    def test_genuine_hybrid_under_wrong_signer_pin_rejected(
+        self, original, attacker
+    ):
+        report = verify_artifact(
+            original, require_pq=True, expected_signer=attacker.signer_id
+        )
+        assert report.trust_status == "INVALID"
+        sig = SPIFReader().decode(original).signature
+        assessment = assess_pq_entry(
+            sig.algorithm, sig.signer, sig.signature, _body(original),
+            require_pq=True, expected_signer=attacker.signer_id,
+        )
+        assert assessment.status == "invalid"
+        with pytest.raises(SPIFSignatureError):
+            SPIFReader(require_pq=True).verify_signature(
+                original, expected_signer=attacker.signer_id
+            )
+
+    def test_genuine_hybrid_under_wrong_algorithm_pin_rejected(self, original):
+        report = verify_artifact(
+            original, require_pq=True, expected_algorithm=PQ_ONLY_ALGORITHM
+        )
+        assert report.trust_status == "INVALID"
+
+    def test_downgrade_rejected_under_hybrid_algorithm_pin(self, downgraded):
+        report = verify_artifact(
+            downgraded,
+            require_pq=True,
+            expected_algorithm=HYBRID_ALGORITHM,
+        )
+        assert report.trust_status == "INVALID"
+        with pytest.raises(SPIFSignatureError):
+            SPIFReader(require_pq=True).verify_signature(
+                downgraded, expected_algorithm=HYBRID_ALGORITHM
+            )
+
+    def test_downgrade_unpinned_still_accepted(self, downgraded):
+        """Control: the downgrade is a genuine classical entry — only
+        the algorithm pin distinguishes it."""
+        report = verify_artifact(downgraded, require_pq=True)
+        assert report.trust_status == "VALID"
+
+    def test_classical_entry_under_own_pins_valid(self, classical, victim):
+        ed_signer = base64.b64encode(victim.ed_public_bytes).decode("ascii")
+        report = verify_artifact(
+            classical,
+            require_pq=False,
+            expected_signer=ed_signer,
+            expected_algorithm="ed25519",
+        )
+        assert report.trust_status == "VALID"
+        bad = verify_artifact(
+            classical, require_pq=False, expected_algorithm=HYBRID_ALGORITHM
+        )
+        assert bad.trust_status == "INVALID"
+
+
+# ---------------------------------------------------------------------------
+# FIX 2 — PQ required by default (tri-state gate)
+# ---------------------------------------------------------------------------
+
+class TestFix2DefaultPolicy:
+    def test_forged_invalid_under_default_trust(self, forged):
+        report = verify_artifact(forged)
+        assert report.trust_status == "INVALID"
+        assert report.gate_mode == "require_pq"
+
+    def test_forged_rejected_under_default_reader(self, forged):
+        with pytest.raises(SPIFSignatureError):
+            SPIFReader().verify_signature(forged)
+
+    def test_forged_invalid_under_default_assess(self, forged):
+        sig = SPIFReader().decode(forged).signature
+        assessment = assess_pq_entry(
+            sig.algorithm, sig.signer, sig.signature, _body(forged)
+        )
+        assert assessment.status == "invalid"
+
+    def test_forged_valid_under_classical_optout(self, forged):
+        """The opt-out honestly preserves the old classical behaviour
+        — including the exposure it carries."""
+        assert verify_artifact(forged, require_pq=False).trust_status == "VALID"
+        assert SPIFReader(require_pq=False).verify_signature(forged) is True
+        sig = SPIFReader().decode(forged).signature
+        assessment = assess_pq_entry(
+            sig.algorithm, sig.signer, sig.signature, _body(forged),
+            require_pq=False,
+        )
+        assert assessment.status == "valid"
+
+    def test_genuine_hybrid_valid_under_default(self, original):
+        assert verify_artifact(original).trust_status == "VALID"
+        assert SPIFReader().verify_signature(original) is True
+
+    def test_classical_genuine_unverifiable_under_default(self, classical):
+        report = verify_artifact(classical)
+        assert report.trust_status == "UNVERIFIABLE"
+        assert report.signature_status == "unverifiable"
+
+    def test_classical_genuine_valid_under_optout(self, classical):
+        assert verify_artifact(classical, require_pq=False).trust_status == "VALID"
+
+    def test_classical_genuine_valid_under_explicit_require_pq_legacy(
+        self, classical
+    ):
+        """Regression carve-out: explicit require_pq=True keeps the
+        pre-change §7.9.2 gate semantics — the gate governs PQ-bearing
+        entries; a classical entry is verified classically."""
+        assert verify_artifact(classical, require_pq=True).trust_status == "VALID"
+
+    def test_genuine_hybrid_explicit_modes_unchanged(self, original):
+        assert verify_artifact(original, require_pq=True).trust_status == "VALID"
+        assert verify_artifact(original, require_pq=False).trust_status == "VALID"
+
+    def test_forged_explicit_require_pq_still_invalid(self, forged):
+        assert verify_artifact(forged, require_pq=True).trust_status == "INVALID"
+
+
+# ---------------------------------------------------------------------------
+# FIX 3 — PQ-only writer
+# ---------------------------------------------------------------------------
+
+class TestFix3PqOnlyWriter:
+    def test_writer_is_exported(self):
+        assert "sign_document_pq_only" in pq_hybrid.__all__
+
+    def test_writer_roundtrip(self, pq_only, victim):
+        doc = SPIFReader().decode(pq_only)
+        assert doc.signature.algorithm == "ml-dsa-65"
+        assert doc.signature.signer == base64.b64encode(
+            victim.ml_public_key
+        ).decode("ascii")
+        # The EXISTING verification path accepts it (round 1 Leg 5).
+        assert verify_artifact(pq_only, require_pq=True).trust_status == "VALID"
+        assert verify_artifact(pq_only).trust_status == "VALID"
+        assert (
+            verify_artifact(pq_only, require_pq=False).trust_status
+            == "UNVERIFIABLE"
+        )
+        assert SPIFReader(require_pq=True).verify_signature(pq_only) is True
+        with pytest.raises(SPIFSignatureError):
+            SPIFReader(require_pq=False).verify_signature(pq_only)
+
+    def test_writer_custom_signer_id(self, victim):
+        data = sign_document_pq_only(
+            _doc(ORIGINAL_TEXT),
+            victim.ml_secret_key,
+            victim.ml_public_key,
+            signer_id="https://example.test/pq-signer",
+        )
+        doc = SPIFReader().decode(data)
+        assert doc.signature.signer == "https://example.test/pq-signer"
+        # Non-self-describing signer: unverifiable without known_keys,
+        # valid with the key provisioned — same resolution as hybrid.
+        report = verify_artifact(
+            data,
+            require_pq=True,
+            known_keys={
+                "https://example.test/pq-signer": base64.b64encode(
+                    victim.ml_public_key
+                ).decode("ascii")
+            },
+        )
+        assert report.trust_status == "VALID"
+
+    def test_writer_rejects_bad_key_lengths(self, victim):
+        with pytest.raises(ValueError):
+            sign_document_pq_only(_doc(ORIGINAL_TEXT), b"short",
+                                  victim.ml_public_key)
+        with pytest.raises(ValueError):
+            sign_document_pq_only(_doc(ORIGINAL_TEXT), victim.ml_secret_key,
+                                  b"short")
