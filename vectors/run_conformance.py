@@ -131,8 +131,13 @@ def rust_conformance_binary() -> Path | None:
 
 
 # Cases that must agree between spif-py and the Rust trust_conformance
-# binary, field for field. All are input-free (the binary is invoked
-# with no extra flags). 18/19 are the non-canonical SIGNATURE cases of
+# binary, field for field. The kit's expected fields are the
+# classical-gate verdicts, so the binary is invoked with --classical
+# (the classical gate requested explicitly, exactly as the spif-py
+# default adapter does with require_pq=False): since the v1.4
+# hardening the binary's flag-free default is the PQ-required policy,
+# under which the kit's classical cases would report UNVERIFIABLE.
+# 18/19 are the non-canonical SIGNATURE cases of
 # SPIF-RUST-NONCANONICAL-ACCEPT-001; 24 carries the kit's MULTISIG
 # chunk; 01/06/17/20/21 are the agreement controls (valid, revoked,
 # duplicate-key x2, trailing bytes). 26-34 are the wire-0x03
@@ -157,7 +162,8 @@ def run_rust_agreement_check(case: dict) -> tuple[str, str | None]:
         )
     try:
         proc = subprocess.run(
-            [str(binary), "verify", str(HERE / case["artifact"])],
+            [str(binary), "verify", str(HERE / case["artifact"]),
+             "--classical"],
             capture_output=True, text=True, timeout=300,
         )
         if proc.returncode != 0:
@@ -206,7 +212,8 @@ def run_cross_implementation_case(case: dict) -> tuple[str, str | None]:
     # Part A — Rust verifies the Python-produced artifact.
     try:
         proc = subprocess.run(
-            [str(binary), "verify", str(HERE / case["artifact"])],
+            [str(binary), "verify", str(HERE / case["artifact"]),
+             "--classical"],
             capture_output=True, text=True, timeout=300,
         )
         if proc.returncode != 0:
