@@ -52,6 +52,7 @@ from .pq_hybrid import (
     assess_pq_entry,
     hybrid_sign_message,
     hybrid_signer_id,
+    signer_matches_pin,
 )
 from .reader import (
     SPIFReader, SPIFError, SPIFChecksumError,
@@ -546,7 +547,9 @@ def verify_artifact(
     tsa_keys: dict[str, str] | None = None,
     bundle=None,
     known_keys: dict[str, str] | None = None,
-    require_pq: bool = False,
+    require_pq: bool | None = None,
+    expected_signer: str | None = None,
+    expected_algorithm: str | None = None,
 ) -> VerificationReport:
     """Verify an artifact end-to-end and report trust, not just signatures.
 
@@ -566,24 +569,38 @@ def verify_artifact(
         For a hybrid signer the value is the base64 concatenated key
         material of SPEC §7.9.1.
     require_pq : bool, optional
-        SPEC §7.9.2 gate mode for PQ-bearing entries. False (classical,
-        default): a hybrid entry is assessed by its ed25519 component
+        SPEC §7.9.2 gate mode for PQ-bearing entries, tri-state.
+        None (the default): the PQ-required policy — PQ-bearing
+        entries are gated as under True, and a classical-only
+        (ed25519) entry does NOT satisfy the policy: a genuine one is
+        UNVERIFIABLE here (its signature is still checked — a bad one
+        is INVALID). True: the §7.9.2 gate exactly as specified —
+        both hybrid components must verify, PQ-only entries are
+        ML-DSA-verified when key and backend are available, and a
+        classical entry is verified classically. False: the classical
+        opt-out — a hybrid entry is assessed by its ed25519 component
         and a PQ-only entry is UNVERIFIABLE ("invisible, not invalid").
-        True: both hybrid components must verify, and PQ-only entries
-        are ML-DSA-verified when key and backend are available.
+    expected_signer, expected_algorithm : str, optional
+        Consumer pins. When supplied, EVERY signature entry must match
+        the pinned algorithm label and pinned signer (the codebase's
+        signer-id identity; for a hybrid entry the pin covers both
+        key components — see spif.pq_hybrid.signer_matches_pin). A
+        mismatch is INVALID. With no pin supplied, no pin is applied.
 
     The report echoes the applied mode in ``gate_mode`` and carries the
     per-signature component outcomes in ``legs_verified`` plus each
     signer's trust basis (``signer_trust``: "pinned" vs "resolved"),
     so consumers gate on structured fields, not prose.
     """
+    defaulted = require_pq is None
+    effective_require_pq = True if defaulted else require_pq
     digest = artifact_digest(data)
     report = VerificationReport(
         signature_status="invalid",
         trust_status=TRUST_INVALID,
         timestamp_status=TS_ABSENT,
         artifact_digest=digest,
-        gate_mode="require_pq" if require_pq else "classical",
+        gate_mode="require_pq" if effective_require_pq else "classical",
     )
 
     # --- Parse -------------------------------------------------------------
@@ -620,6 +637,25 @@ def verify_artifact(
                 "pinned" if (known_keys and sig.signer in known_keys)
                 else "resolved"
             )
+            if (
+                expected_algorithm is not None
+                and sig.algorithm != expected_algorithm
+            ):
+                # Consumer algorithm pin: every entry must carry the
+                # pinned label (a stripped/relabelled downgrade fails
+                # here even though it is a genuine classical entry).
+                report.legs_verified.append({
+                    "signer": sig.signer,
+                    "algorithm": sig.algorithm,
+                    "legs": {},
+                })
+                report.errors.append(
+                    f"algorithm pin mismatch: expected "
+                    f"{expected_algorithm!r}, entry carries "
+                    f"{sig.algorithm!r}"
+                )
+                any_invalid = True
+                continue
             if sig.algorithm in (HYBRID_ALGORITHM, PQ_ONLY_ALGORITHM):
                 # SPEC §7.9.2 gate-mode assessment (v1.4).
                 assessment = assess_pq_entry(
@@ -627,8 +663,9 @@ def verify_artifact(
                     sig.signer,
                     sig.signature,
                     body,
-                    require_pq=require_pq,
+                    require_pq=effective_require_pq,
                     known_keys=known_keys,
+                    expected_signer=expected_signer,
                 )
                 report.legs_verified.append({
                     "signer": sig.signer,
@@ -641,7 +678,7 @@ def verify_artifact(
                     any_invalid = True
                 else:
                     any_unverifiable = True
-                    if require_pq and assessment.detail:
+                    if effective_require_pq and assessment.detail:
                         report.errors.append(
                             f"PQ signature unverifiable: {assessment.detail}"
                         )
@@ -654,6 +691,20 @@ def verify_artifact(
                 })
                 any_unverifiable = True
                 continue
+            if expected_signer is not None and not signer_matches_pin(
+                sig.algorithm, sig.signer, expected_signer, known_keys
+            ):
+                report.legs_verified.append({
+                    "signer": sig.signer,
+                    "algorithm": sig.algorithm,
+                    "legs": {"ed25519": "not-checked"},
+                })
+                report.errors.append(
+                    "signer pin mismatch: entry signer does not match "
+                    "the pinned signer"
+                )
+                any_invalid = True
+                continue
             key = _resolve_signer_key(sig.signer, known_keys)
             if key is None:
                 report.legs_verified.append({
@@ -665,8 +716,21 @@ def verify_artifact(
                 continue
             try:
                 key.verify(sig.signature, body)
-                verified += 1
                 ed_outcome = "verified"
+                if defaulted:
+                    # PQ-required default policy: a classical-only
+                    # entry is genuine but does not satisfy the
+                    # policy — UNVERIFIABLE, never VALID (and a bad
+                    # signature above is still INVALID).
+                    any_unverifiable = True
+                    report.errors.append(
+                        "classical-only (ed25519) entry does not "
+                        "satisfy the default PQ-required policy; "
+                        "pass require_pq=False for the classical gate "
+                        "or require_pq=True for the §7.9.2 gate"
+                    )
+                else:
+                    verified += 1
             except InvalidSignature:
                 any_invalid = True
                 ed_outcome = "failed"

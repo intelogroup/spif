@@ -309,12 +309,13 @@ def _run_trust_verify(
     tsa_key_items,
     bundle_paths,
     known_key_items,
-    require_pq: bool = False,
+    require_pq: bool | None = None,
 ) -> None:
     """v1.3 trust-report verification (spif.trust.verify_artifact).
 
-    ``require_pq`` selects the SPEC §7.9.2 require_pq gate mode for
-    PQ-bearing (hybrid / PQ-only) signature entries."""
+    ``require_pq`` is tri-state: None (the default) applies the
+    PQ-required policy, True the §7.9.2 require_pq gate, False the
+    classical gate — see spif.trust.verify_artifact."""
     from .trust import verify_artifact
 
     tsa_keys = _parse_kv_options(tsa_key_items, "--tsa-key")
@@ -396,6 +397,7 @@ def verify(
     bundle_paths: list[Path] = typer.Option(None, "--bundle", help="Local bundle .spif file or directory for cross-document resolution (repeatable)"),
     known_key_items: list[str] = typer.Option(None, "--known-key", help="Signer key as SIGNER_ID=BASE64 for non-self-describing signers (repeatable)"),
     require_pq: bool = typer.Option(False, "--require-pq", help="Require post-quantum verification of hybrid/PQ-only entries (SPEC §7.9.2 gate mode; implies --trust)"),
+    classical: bool = typer.Option(False, "--classical", help="Opt out of the PQ-required default: verify with the classical gate (hybrid entries by their ed25519 component; classical-only entries VALID)"),
 ):
     """Verify the signature in a SPIF file.
 
@@ -405,6 +407,13 @@ def verify(
     revocations, timestamp state, and cross-document resolution.
     --require-pq (v1.4) selects the require_pq gate mode for hybrid
     (ed25519+ml-dsa-65) and PQ-only entries and implies --trust.
+
+    DEFAULT POLICY: post-quantum verification is required by default
+    — hybrid entries must verify BOTH components, PQ-only entries are
+    ML-DSA-verified, and a classical-only (ed25519) artifact is
+    UNVERIFIABLE under the default (its signature is still checked; a
+    bad one is INVALID). Pass --classical to verify with the
+    pre-v1.4-hardening classical gate instead.
     Exit codes: 0 = VALID, 1 = INVALID/REVOKED/UNVERIFIABLE or error,
     2 = UNSIGNED.
     """
@@ -417,12 +426,22 @@ def verify(
         typer.echo(f"ERROR: cannot read {path}: {e}", err=True)
         raise typer.Exit(1)
 
+    if require_pq and classical:
+        typer.echo(
+            "ERROR: --require-pq and --classical are mutually exclusive",
+            err=True)
+        raise typer.Exit(2)
+
+    # Tri-state gate: True = explicit --require-pq, False = explicit
+    # --classical opt-out, None = the PQ-required default policy.
+    gate: bool | None = True if require_pq else (False if classical else None)
+
     if trust or revocation_files or tsa_key_items or bundle_paths or known_key_items or require_pq:
         _run_trust_verify(
             path, data, pubkey=pubkey,
             revocation_files=revocation_files, tsa_key_items=tsa_key_items,
             bundle_paths=bundle_paths, known_key_items=known_key_items,
-            require_pq=require_pq,
+            require_pq=gate,
         )
         return
     try:
@@ -454,6 +473,15 @@ def verify(
                     f"INVALID  signature verification failed for {path}: {e}",
                     err=True)
                 raise typer.Exit(1)
+            if gate is None:
+                # PQ-required default policy: a classical-only
+                # attestation is genuine but does not satisfy the
+                # policy (use --classical for the classical gate).
+                typer.echo(
+                    f"UNVERIFIABLE  classical-only signature does not "
+                    f"satisfy the default PQ-required policy for {path}",
+                    err=True)
+                raise typer.Exit(1)
             typer.echo(f"VALID  {path}  (signer: {sigs[0].signer[:40]})")
             return
         # --pubkey override and/or PQ-bearing entries: assess per entry
@@ -467,6 +495,7 @@ def verify(
             if sig.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65"):
                 assessment = assess_pq_entry(
                     sig.algorithm, sig.signer, sig.signature, body,
+                    require_pq=gate is not False,
                     known_keys={sig.signer: pubkey} if pubkey else None)
                 outcomes.append(assessment.status)
                 continue
@@ -477,7 +506,9 @@ def verify(
                 pub_bytes = base64.b64decode(pubkey or sig.signer)
                 Ed25519PublicKey.from_public_bytes(pub_bytes).verify(
                     sig.signature, body)
-                outcomes.append("valid")
+                # Under the PQ-required default a classical entry is
+                # genuine but does not satisfy the policy.
+                outcomes.append("valid" if gate is not None else "unverifiable")
             except InvalidSignature:
                 outcomes.append("invalid")
             except Exception:
@@ -493,9 +524,10 @@ def verify(
 
     if doc.signature.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65"):
         # v1.4 (SPEC §7.9.2): PQ-bearing entries are assessed through
-        # the gate machinery in classical mode (use --require-pq for
-        # the strict mode). The legacy path below only understands a
-        # bare ed25519 signer/signature pair and would misreport these.
+        # the gate machinery — under the PQ-required default (or
+        # --require-pq); --classical selects the classical gate. The
+        # legacy path below only understands a bare ed25519
+        # signer/signature pair and would misreport these.
         from .pq_hybrid import assess_pq_entry
         from .trust import signing_body_of
 
@@ -504,6 +536,7 @@ def verify(
             doc.signature.signer,
             doc.signature.signature,
             signing_body_of(data),
+            require_pq=gate is not False,
         )
         if assessment.status == "valid":
             typer.echo(f"VALID  {path}  (signer: {doc.signature.signer[:40]})")
@@ -543,6 +576,15 @@ def verify(
             raise InvalidSignature("weak (small-order) public key")
         pub_key = Ed25519PublicKey.from_public_bytes(pub_bytes)
         pub_key.verify(doc.signature.signature, body_to_sign)
+        if gate is None:
+            # PQ-required default policy: a classical-only signature
+            # is genuine but does not satisfy the policy (use
+            # --classical for the classical gate).
+            typer.echo(
+                f"UNVERIFIABLE  classical-only signature does not "
+                f"satisfy the default PQ-required policy for {path}",
+                err=True)
+            raise typer.Exit(1)
         typer.echo(f"VALID  {path}  (signer: {doc.signature.signer[:40]})")
     except InvalidSignature:
         typer.echo(f"INVALID  signature verification failed for {path}", err=True)

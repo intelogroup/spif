@@ -1138,9 +1138,53 @@ impl VerificationReport {
     }
 }
 
+/// The (ed25519, ML-DSA-65) key material a signer id resolves to,
+/// for pin comparison; None when nothing usable resolves. Mirrors
+/// `spif.pq_hybrid._pin_material`.
+fn pin_material(
+    algorithm: &str,
+    signer_id: &str,
+    known_keys: &HashMap<String, String>,
+) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+    if algorithm == ALG_HYBRID || algorithm == ALG_ML_DSA_65 {
+        let (ed, ml) = resolve_signer_keys(signer_id, algorithm, Some(known_keys));
+        if ed.is_none() && ml.is_none() {
+            return None;
+        }
+        return Some((ed, ml));
+    }
+    if algorithm == "ed25519" {
+        if let Some(key) = resolve_signer_key(signer_id, Some(known_keys)) {
+            return Some((Some(key.as_bytes().to_vec()), None));
+        }
+        return None;
+    }
+    None
+}
+
+/// True iff an entry's signer satisfies a consumer's signer pin:
+/// exact signer-id equality, or equality of the resolved key
+/// material — for a hybrid entry the (ed25519, ML-DSA-65) pair, so a
+/// pin of a signer's genuine composite key covers BOTH components
+/// and a spliced signer field does not match it. Mirrors
+/// `spif.pq_hybrid.signer_matches_pin`.
+pub fn signer_matches_pin(
+    algorithm: &str,
+    signer_id: &str,
+    expected_signer: &str,
+    known_keys: &HashMap<String, String>,
+) -> bool {
+    if signer_id == expected_signer {
+        return true;
+    }
+    let entry = pin_material(algorithm, signer_id, known_keys);
+    let expected = pin_material(algorithm, expected_signer, known_keys);
+    entry.is_some() && entry == expected
+}
+
 /// Inputs to `verify_artifact` — the Rust counterpart of the keyword
 /// arguments of `spif.trust.verify_artifact`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct VerifyOptions {
     /// Candidate revocation statements supplied out-of-band.
     pub revocations: Vec<RevocationStatement>,
@@ -1156,9 +1200,41 @@ pub struct VerifyOptions {
     pub known_keys: HashMap<String, String>,
     /// The §7.9.2 require_pq gate mode (v1.4): hybrid entries must
     /// verify BOTH components; PQ-only entries become verifiable.
-    /// Default false (classical gate). Mirrors the `require_pq`
-    /// argument of `spif.trust.verify_artifact`.
+    /// Default TRUE (the PQ-required policy — see `classical`).
+    /// Mirrors the `require_pq` argument of
+    /// `spif.trust.verify_artifact`.
     pub require_pq: bool,
+    /// The classical opt-out: when true, verification uses the
+    /// classical gate (hybrid entries by their ed25519 component,
+    /// classical-only entries VALID) regardless of `require_pq`.
+    /// Default false.
+    pub classical: bool,
+    /// Consumer signer pin: when set, EVERY signature entry's signer
+    /// must match it (both key components for a hybrid entry — see
+    /// `signer_matches_pin`) or the entry is INVALID.
+    pub expected_signer: Option<String>,
+    /// Consumer algorithm pin: when set, EVERY signature entry's
+    /// algorithm label must equal it or the entry is INVALID.
+    pub expected_algorithm: Option<String>,
+}
+
+impl Default for VerifyOptions {
+    /// The PQ-required default policy: `require_pq` on, no classical
+    /// opt-out, no pins. (Manual impl — the derived default would
+    /// silently restore the classical gate.)
+    fn default() -> Self {
+        VerifyOptions {
+            revocations: Vec::new(),
+            revocation_file: None,
+            tsa_keys: HashMap::new(),
+            bundle: Vec::new(),
+            known_keys: HashMap::new(),
+            require_pq: true,
+            classical: false,
+            expected_signer: None,
+            expected_algorithm: None,
+        }
+    }
 }
 
 /// Verify an artifact end-to-end and report trust, not just signatures.
@@ -1206,6 +1282,9 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
         .collect();
 
     // --- Signature validity --------------------------------------------------
+    // Effective gate: the classical opt-out wins; otherwise the
+    // (default-on) require_pq policy applies.
+    let require_pq_eff = !opts.classical && opts.require_pq;
     if sigs.is_empty() {
         report.signature_status = "unsigned".to_string();
         report.trust_status = TRUST_UNSIGNED.to_string();
@@ -1215,6 +1294,36 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
         let mut any_unverifiable = false;
         let mut verified = 0usize;
         for sig in &sigs {
+            // Consumer pins: every entry must match the pinned
+            // algorithm label and pinned signer (both key components
+            // for a hybrid entry) or it is INVALID.
+            if let Some(expected) = &opts.expected_algorithm {
+                if &sig.algorithm != expected {
+                    report.errors.push(format!(
+                        "algorithm pin mismatch: expected {expected:?}, \
+                         entry carries {:?}",
+                        sig.algorithm
+                    ));
+                    any_invalid = true;
+                    continue;
+                }
+            }
+            if let Some(expected) = &opts.expected_signer {
+                if !signer_matches_pin(
+                    &sig.algorithm,
+                    &sig.signer,
+                    expected,
+                    &opts.known_keys,
+                ) {
+                    report.errors.push(
+                        "signer pin mismatch: entry signer does not \
+                         match the pinned signer"
+                            .to_string(),
+                    );
+                    any_invalid = true;
+                    continue;
+                }
+            }
             if sig.algorithm == ALG_HYBRID || sig.algorithm == ALG_ML_DSA_65 {
                 // §7.9.2 gate assessment (v1.4): one shared function
                 // decides validity for both gate modes.
@@ -1224,13 +1333,13 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
                     sig.signature.as_ref(),
                     body,
                     Some(&opts.known_keys),
-                    opts.require_pq,
+                    require_pq_eff,
                 ) {
                     PqOutcome::Valid => verified += 1,
                     PqOutcome::Invalid => any_invalid = true,
                     PqOutcome::Unverifiable(why) => {
                         any_unverifiable = true;
-                        if opts.require_pq {
+                        if require_pq_eff {
                             report
                                 .errors
                                 .push(format!("PQ signature unverifiable: {why}"));
@@ -1251,7 +1360,21 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
                 }
             };
             if verify_ed25519(&key, sig.signature.as_ref(), body) {
-                verified += 1;
+                if require_pq_eff {
+                    // PQ-required policy: a classical-only entry is
+                    // genuine but does not satisfy the policy —
+                    // UNVERIFIABLE, never VALID (a bad signature
+                    // above is still INVALID).
+                    any_unverifiable = true;
+                    report.errors.push(
+                        "classical-only (ed25519) entry does not \
+                         satisfy the PQ-required policy; set \
+                         classical=true for the classical gate"
+                            .to_string(),
+                    );
+                } else {
+                    verified += 1;
+                }
             } else {
                 any_invalid = true;
             }

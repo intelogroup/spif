@@ -824,15 +824,19 @@ class SPIFReader:
         require_signature: bool = False,
         revocation_list_path: str | Path | None = None,
         max_signature_age_seconds: int | None = None,
-        require_pq: bool = False,
+        require_pq: bool | None = None,
     ) -> None:
         env_strict = os.environ.get("SPIF_REQUIRE_SIGNATURE", "").strip() in ("1", "true", "yes")
         self._require_signature = require_signature or env_strict
-        # SPEC §7.9.2 gate mode: False = classical (a hybrid entry is
-        # verified by its ed25519 component; PQ-only entries are
-        # unverifiable), True = require_pq (both hybrid components must
-        # verify; PQ-only entries are ML-DSA-verified when possible).
-        self._require_pq = require_pq
+        # SPEC §7.9.2 gate mode: None (the default) and True =
+        # require_pq (both hybrid components must verify; PQ-only
+        # entries are ML-DSA-verified when possible); False = the
+        # classical opt-out (a hybrid entry is verified by its ed25519
+        # component; PQ-only entries are unverifiable). The gate
+        # governs PQ-bearing entries; ed25519 entries are always
+        # verified classically (the reader returns bool — the
+        # UNVERIFIABLE status vocabulary lives on the trust layer).
+        self._require_pq = True if require_pq is None else require_pq
         self._revocation_list: set[str] = set()
         if revocation_list_path is not None:
             # An explicitly configured revocation source fails closed:
@@ -1394,7 +1398,9 @@ class SPIFReader:
         doc: "SPIFDocument",
         data: bytes,
         revocation_list: set[str],
-        require_pq: bool = False,
+        require_pq: bool = True,
+        expected_signer: str | None = None,
+        expected_algorithm: str | None = None,
     ) -> bool:
         """
         Core signature verification. Takes an already-decoded doc and the raw bytes
@@ -1426,6 +1432,25 @@ class SPIFReader:
 
         def _verify_one(sig_obj, body_to_sign: bytes) -> None:
             _check_revoked(sig_obj.signer)
+            if expected_algorithm is not None and (
+                sig_obj.algorithm != expected_algorithm
+            ):
+                raise SPIFSignatureError(
+                    f"Algorithm pin mismatch: expected "
+                    f"{expected_algorithm!r}, entry carries "
+                    f"{sig_obj.algorithm!r}"
+                )
+            if expected_signer is not None:
+                # Lazy import: pq_hybrid imports this module.
+                from .pq_hybrid import signer_matches_pin
+
+                if not signer_matches_pin(
+                    sig_obj.algorithm, sig_obj.signer, expected_signer
+                ):
+                    raise SPIFSignatureError(
+                        "Signer pin mismatch: entry signer does not "
+                        "match the pinned signer"
+                    )
             if sig_obj.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65"):
                 # SPEC §7.9.2 gate assessment (lazy import: pq_hybrid
                 # imports this module).
@@ -1492,6 +1517,8 @@ class SPIFReader:
         revocation_list_path: str | Path | None = None,
         max_signature_age_seconds: int | None = None,
         require_pq: bool | None = None,
+        expected_signer: str | None = None,
+        expected_algorithm: str | None = None,
     ) -> bool:
         """
         Verify the signature(s) in a SPIF document.
@@ -1506,10 +1533,16 @@ class SPIFReader:
         ``require_pq`` selects the SPEC §7.9.2 gate mode for PQ-bearing
         entries (hybrid: both components required; PQ-only: ML-DSA
         verification). None (default) uses this reader's own gate mode
-        (classical unless the reader was constructed with
-        require_pq=True). In classical mode a hybrid entry is verified
-        by its ed25519 component and a PQ-only entry raises
-        SPIFSignatureError as unverifiable — invisible, not invalid.
+        (require_pq unless the reader was constructed with
+        require_pq=False — the classical opt-out). In classical mode a
+        hybrid entry is verified by its ed25519 component and a PQ-only
+        entry raises SPIFSignatureError as unverifiable — invisible,
+        not invalid.
+
+        ``expected_signer`` / ``expected_algorithm`` are consumer pins:
+        when supplied, every entry must match the pinned signer (both
+        key components for a hybrid entry) and the pinned algorithm
+        label, or SPIFSignatureError is raised.
 
         A document carries exactly one attestation: a SIGNATURE chunk or
         a MULTISIG chunk, never both. decode() rejects an envelope where
@@ -1544,7 +1577,9 @@ class SPIFReader:
 
         # Crytographically verify signatures first
         has_sigs = self._verify_sig_inner(
-            doc, data, revocation_list, require_pq=effective_require_pq
+            doc, data, revocation_list, require_pq=effective_require_pq,
+            expected_signer=expected_signer,
+            expected_algorithm=expected_algorithm,
         )
         if not has_sigs:
             return False
