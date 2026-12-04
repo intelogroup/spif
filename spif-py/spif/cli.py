@@ -310,6 +310,7 @@ def _run_trust_verify(
     bundle_paths,
     known_key_items,
     require_pq: bool | None = None,
+    expect_signer_items=None,
 ) -> None:
     """v1.3 trust-report verification (spif.trust.verify_artifact).
 
@@ -360,6 +361,7 @@ def _run_trust_verify(
         bundle=bundle or None,
         known_keys=known_keys or None,
         require_pq=require_pq,
+        expected_signers=set(expect_signer_items) if expect_signer_items else None,
     )
 
     typer.echo(f"{report.trust_status}  {path}  (trust report)")
@@ -398,6 +400,7 @@ def verify(
     known_key_items: list[str] = typer.Option(None, "--known-key", help="Signer key as SIGNER_ID=BASE64 for non-self-describing signers (repeatable)"),
     require_pq: bool = typer.Option(False, "--require-pq", help="Require post-quantum verification of hybrid/PQ-only entries (SPEC §7.9.2 gate mode; implies --trust)"),
     classical: bool = typer.Option(False, "--classical", help="Opt out of the PQ-required default: verify with the classical gate (hybrid entries by their ed25519 component; classical-only entries VALID)"),
+    expect_signer_items: list[str] = typer.Option(None, "--expect-signer", help="Pin the expected signer id (the full §7.9.1 signer id for a hybrid signer; repeatable — the artifact's attested signer set must equal the given set exactly; implies --trust)"),
 ):
     """Verify the signature in a SPIF file.
 
@@ -407,6 +410,9 @@ def verify(
     revocations, timestamp state, and cross-document resolution.
     --require-pq (v1.4) selects the require_pq gate mode for hybrid
     (ed25519+ml-dsa-65) and PQ-only entries and implies --trust.
+    --expect-signer pins the expected signer set (repeatable; the
+    artifact's attested signer set must equal it exactly) and also
+    implies --trust.
 
     DEFAULT POLICY: post-quantum verification is required by default
     — hybrid entries must verify BOTH components, PQ-only entries are
@@ -436,12 +442,13 @@ def verify(
     # --classical opt-out, None = the PQ-required default policy.
     gate: bool | None = True if require_pq else (False if classical else None)
 
-    if trust or revocation_files or tsa_key_items or bundle_paths or known_key_items or require_pq:
+    if trust or revocation_files or tsa_key_items or bundle_paths or known_key_items or require_pq or expect_signer_items:
         _run_trust_verify(
             path, data, pubkey=pubkey,
             revocation_files=revocation_files, tsa_key_items=tsa_key_items,
             bundle_paths=bundle_paths, known_key_items=known_key_items,
             require_pq=gate,
+            expect_signer_items=expect_signer_items,
         )
         return
     try:

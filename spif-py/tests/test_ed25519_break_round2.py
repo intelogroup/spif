@@ -371,6 +371,19 @@ class TestParityVerdictTable:
         assert verify_artifact(data, require_pq=False).trust_status == "UNVERIFIABLE"
         assert verify_artifact(data, require_pq=True).trust_status == "VALID"
 
+    def test_splice(self):
+        data = _load_parity("splice.spif")
+        # Unpinned, the round-2 cross-key splice verifies in BOTH
+        # gate modes — the exposure the signer pins close (the pinned
+        # verdicts are asserted in test_pq_hardening.py).
+        assert verify_artifact(data, require_pq=True).trust_status == "VALID"
+        assert verify_artifact(data, require_pq=False).trust_status == "VALID"
+
+    def test_multisig(self):
+        data = _load_parity("multisig.spif")
+        assert verify_artifact(data).trust_status == "VALID"
+        assert verify_artifact(data, require_pq=True).trust_status == "VALID"
+
 
 # ---------------------------------------------------------------------------
 # LEG C — PARSER FUZZ / MUTATION PRESSURE

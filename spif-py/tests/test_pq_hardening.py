@@ -29,7 +29,10 @@ import pytest
 
 pytest.importorskip("pqcrypto", reason="PQ backend not installed")
 
+from typer.testing import CliRunner
+
 from spif import Node, Provenance, SPIFDocument, SPIFReader, SPIFWriter
+from spif.cli import app
 from spif.crypto import sign_document
 from spif.pq_hybrid import (
     HYBRID_ALGORITHM,
@@ -155,6 +158,38 @@ def splice(victim, attacker) -> bytes:
     return _sign_mixed(
         TAMPERED_TEXT, victim.ed_private_key, attacker.ml_secret_key, field
     )
+
+
+@pytest.fixture(scope="module")
+def second():
+    return generate_hybrid_keypair()
+
+
+def _sign_multisig(text, keypairs) -> bytes:
+    """A MULTISIG artifact genuinely signed by every keypair."""
+    doc = _doc(text)
+    writer = SPIFWriter()
+    doc.signatures = [
+        Signature(algorithm=HYBRID_ALGORITHM, signer=kp.signer_id,
+                  signature=b"\x00" * HYBRID_SIG_LEN)
+        for kp in keypairs
+    ]
+    dummy = writer.encode(doc)
+    body = dummy[: _find_first_auth_chunk_offset(dummy)]
+    doc.signatures = [
+        Signature(
+            algorithm=HYBRID_ALGORITHM, signer=kp.signer_id,
+            signature=hybrid_sign_message(
+                kp.ed_private_key, kp.ml_secret_key, body),
+        )
+        for kp in keypairs
+    ]
+    return writer.encode(doc)
+
+
+@pytest.fixture(scope="module")
+def multisig(victim, second) -> bytes:
+    return _sign_multisig(ORIGINAL_TEXT, [victim, second])
 
 
 @pytest.fixture(scope="module")
@@ -396,3 +431,146 @@ class TestFix3PqOnlyWriter:
         with pytest.raises(ValueError):
             sign_document_pq_only(_doc(ORIGINAL_TEXT), victim.ml_secret_key,
                                   b"short")
+
+
+# ---------------------------------------------------------------------------
+# FIX 1b — signer-SET pinning (expected_signers) + CLI --expect-signer
+#
+# The singular pin (FIX 1) forces EVERY entry to match ONE signer, so
+# it cannot express a multisig expectation. The set pin requires the
+# artifact's full attested signer set to equal the pinned set exactly:
+# no subset, no superset. Both pins together are enforced together.
+# ---------------------------------------------------------------------------
+
+class TestFix1bSetPinning:
+    def test_multisig_genuine_under_exact_set_pin_valid(
+        self, multisig, victim, second
+    ):
+        report = verify_artifact(
+            multisig,
+            expected_signers={victim.signer_id, second.signer_id},
+        )
+        assert report.trust_status == "VALID"
+
+    def test_multisig_subset_pin_rejected(self, multisig, victim):
+        """Pinning only one of the two attesting signers fails: the
+        other entry attests outside the pinned set."""
+        report = verify_artifact(
+            multisig, expected_signers={victim.signer_id}
+        )
+        assert report.trust_status == "INVALID"
+
+    def test_multisig_superset_pin_rejected(
+        self, multisig, victim, second, attacker
+    ):
+        """Pinning a third signer who never attested fails."""
+        report = verify_artifact(
+            multisig,
+            expected_signers={
+                victim.signer_id, second.signer_id, attacker.signer_id
+            },
+        )
+        assert report.trust_status == "INVALID"
+
+    def test_splice_rejected_under_victim_set_pin(self, splice, victim):
+        report = verify_artifact(
+            splice, require_pq=True, expected_signers={victim.signer_id}
+        )
+        assert report.trust_status == "INVALID"
+        assert any(
+            "signer set pin mismatch" in e for e in report.errors
+        )
+
+    def test_splice_accepted_under_its_own_spliced_set_pin(self, splice):
+        """Sanity, mirroring the singular pin: the set pin compares
+        key material — pinning exactly the spliced field the artifact
+        claims matches it. The protection is pinning the GENUINE
+        signer set out-of-band."""
+        claimed = SPIFReader().decode(splice).signature.signer
+        report = verify_artifact(
+            splice, require_pq=True, expected_signers={claimed}
+        )
+        assert report.trust_status == "VALID"
+
+    def test_genuine_single_under_exact_set_pin_valid(self, original, victim):
+        report = verify_artifact(
+            original, expected_signers={victim.signer_id}
+        )
+        assert report.trust_status == "VALID"
+
+    def test_genuine_single_under_superset_set_pin_rejected(
+        self, original, victim, attacker
+    ):
+        report = verify_artifact(
+            original,
+            expected_signers={victim.signer_id, attacker.signer_id},
+        )
+        assert report.trust_status == "INVALID"
+
+    def test_both_pins_enforced_together(self, original, victim, attacker):
+        ok = verify_artifact(
+            original,
+            expected_signer=victim.signer_id,
+            expected_signers={victim.signer_id},
+        )
+        assert ok.trust_status == "VALID"
+        # Singular pin satisfied, set pin not: fail closed.
+        bad = verify_artifact(
+            original,
+            expected_signer=victim.signer_id,
+            expected_signers={attacker.signer_id},
+        )
+        assert bad.trust_status == "INVALID"
+
+
+_runner = CliRunner()
+
+
+def _cli_write(tmp_path, name, data: bytes):
+    p = tmp_path / name
+    p.write_bytes(data)
+    return p
+
+
+def _cli_out(result) -> str:
+    return (result.output or "") + (getattr(result, "stderr", "") or "")
+
+
+class TestFix1cCliExpectSigner:
+    def test_cli_genuine_under_expect_signer(self, tmp_path, original, victim):
+        path = _cli_write(tmp_path, "genuine.spif", original)
+        result = _runner.invoke(
+            app, ["verify", "--expect-signer", victim.signer_id, str(path)]
+        )
+        assert result.exit_code == 0
+        out = _cli_out(result)
+        assert "VALID" in out and "trust report" in out
+
+    def test_cli_splice_rejected_under_expect_signer(
+        self, tmp_path, splice, victim
+    ):
+        path = _cli_write(tmp_path, "splice.spif", splice)
+        result = _runner.invoke(
+            app, ["verify", "--expect-signer", victim.signer_id, str(path)]
+        )
+        assert result.exit_code == 1
+        assert "INVALID" in _cli_out(result)
+
+    def test_cli_multisig_exact_set(self, tmp_path, multisig, victim, second):
+        path = _cli_write(tmp_path, "multisig.spif", multisig)
+        result = _runner.invoke(app, [
+            "verify",
+            "--expect-signer", victim.signer_id,
+            "--expect-signer", second.signer_id,
+            str(path),
+        ])
+        assert result.exit_code == 0
+        assert "VALID" in _cli_out(result)
+
+    def test_cli_multisig_subset_rejected(self, tmp_path, multisig, victim):
+        path = _cli_write(tmp_path, "multisig.spif", multisig)
+        result = _runner.invoke(app, [
+            "verify", "--expect-signer", victim.signer_id, str(path),
+        ])
+        assert result.exit_code == 1
+        assert "INVALID" in _cli_out(result)
