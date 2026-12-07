@@ -68,6 +68,7 @@ from .governance import (
     build_event_document,
     event_from_document,
     sign_event,
+    sign_event_hybrid,
     verify_event,
     verify_chain,
 )
@@ -99,5 +100,5 @@ __all__ = [
     "generate_key", "export_pem_private_key", "export_pem_public_key",
     "DeployerOutput", "build_deployer_output",
     "EVENT_TYPES", "EVENT_ROLE_BY_TYPE", "GovernanceEvent", "TrustDecision",
-    "build_event_document", "event_from_document", "sign_event", "verify_event", "verify_chain",
+    "build_event_document", "event_from_document", "sign_event", "sign_event_hybrid", "verify_event", "verify_chain",
 ]
