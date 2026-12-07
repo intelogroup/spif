@@ -12,7 +12,7 @@ on:
   schedule:
     # Advisory DB changes daily even when the codebase doesn't — catch a newly
     # published CVE against an existing pinned dependency, not just new ones.
-    - cron: "0 4 * * *"
+    - cron: "0 4 * * 1"
 
 permissions:
   contents: read
