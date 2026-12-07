@@ -110,7 +110,7 @@ def test_each_actor_signed_event_verifies_and_preserves_its_signer(tmp_path):
         assert decoded.signature is not None
         assert decoded.signature.signer == signer_id
         assert decoded.payload[0].value["signer_id"] == signer_id
-        assert governance.verify_event(signed, keystore).valid is True
+        assert governance.verify_event(signed, keystore, require_pq=False).valid is True
 
 
 def test_governance_verification_is_available_from_the_top_level_api(tmp_path):
@@ -118,8 +118,8 @@ def test_governance_verification_is_available_from_the_top_level_api(tmp_path):
     keystore, keys = _registered_keystore(tmp_path)
     signed = sign_event(_event("Decision"), keys["Decision"], ACTORS["Decision"])
 
-    event_result = verify_event(signed, keystore)
-    chain_result = verify_chain([signed], keystore)
+    event_result = verify_event(signed, keystore, require_pq=False)
+    chain_result = verify_chain([signed], keystore, require_pq=False)
 
     assert isinstance(event_result, TrustDecision)
     assert (event_result.valid, event_result.reason) == (True, "verified")
@@ -136,14 +136,14 @@ def test_verify_event_reports_unknown_and_revoked_signers(tmp_path):
         keys["Decision"],
         "unregistered-provider",
     )
-    unknown_result = governance.verify_event(unknown, keystore)
+    unknown_result = governance.verify_event(unknown, keystore, require_pq=False)
     assert (unknown_result.valid, unknown_result.reason) == (False, "unknown_signer")
 
     signed = governance.sign_event(event, keys["Decision"], ACTORS["Decision"])
     keystore.revoke(ACTORS["Decision"], revoked_at_ms=1_700_000_000_001)
-    revoked_result = governance.verify_event(signed, keystore)
+    revoked_result = governance.verify_event(signed, keystore, require_pq=False)
     assert (revoked_result.valid, revoked_result.reason) == (False, "revoked_signer")
-    assert governance.verify_chain([signed], keystore)[0].valid is False
+    assert governance.verify_chain([signed], keystore, require_pq=False)[0].valid is False
 
 
 def test_verify_event_rejects_tampered_signature_before_revoked_signer(tmp_path):
@@ -154,7 +154,7 @@ def test_verify_event_rejects_tampered_signature_before_revoked_signer(tmp_path)
     )
     keystore.revoke(ACTORS["Decision"], revoked_at_ms=1_700_000_000_001)
 
-    result = governance.verify_event(_tamper_signature(signed), keystore)
+    result = governance.verify_event(_tamper_signature(signed), keystore, require_pq=False)
 
     assert (result.valid, result.reason) == (False, "invalid_signature")
 
@@ -166,27 +166,27 @@ def test_verify_event_rejects_expected_signer_tampering_and_role_mismatches(tmp_
     signed = governance.sign_event(review, keys["Review"], ACTORS["Review"])
 
     assert governance.verify_event(
-        signed, keystore, expected_signer="someone-else"
+        signed, keystore, expected_signer="someone-else", require_pq=False
     ).valid is False
-    assert governance.verify_event(_tamper_signature(signed), keystore).valid is False
+    assert governance.verify_event(_tamper_signature(signed), keystore, require_pq=False).valid is False
     for field, value in (
         ("payload", {"status": "tampered"}),
         ("actor", "different-reviewer"),
         ("event_type", "Decision"),
     ):
-        result = governance.verify_event(_tamper_signed_field(signed, field, value), keystore)
+        result = governance.verify_event(_tamper_signed_field(signed, field, value), keystore, require_pq=False)
         assert (result.valid, result.reason) == (False, "invalid_signature")
 
     role_tamper = SPIFReader().decode(signed)
     role_tamper.signer_roles[ACTORS["Review"]] = EVENT_ROLE_BY_TYPE["Decision"]
-    role_result = governance.verify_event(SPIFWriter().encode(role_tamper), keystore)
+    role_result = governance.verify_event(SPIFWriter().encode(role_tamper), keystore, require_pq=False)
     assert (role_result.valid, role_result.reason) == (False, "invalid_signature")
 
     mismatched = build_event_document(review)
     mismatched.payload[0].value["signer_id"] = ACTORS["Review"]
     mismatched.signer_roles = {ACTORS["Review"]: EVENT_ROLE_BY_TYPE["Decision"]}
     wrong_role = sign_document(mismatched, keys["Review"], ACTORS["Review"])
-    role_result = governance.verify_event(wrong_role, keystore)
+    role_result = governance.verify_event(wrong_role, keystore, require_pq=False)
     assert (role_result.valid, role_result.reason) == (False, "event_role_mismatch")
 
 
@@ -216,9 +216,9 @@ def test_verify_event_requires_signed_provenance_to_match_the_event(tmp_path):
         ),
     )
 
-    missing_result = governance.verify_event(missing, keystore)
-    actor_result = governance.verify_event(actor_mismatch, keystore)
-    timestamp_result = governance.verify_event(timestamp_mismatch, keystore)
+    missing_result = governance.verify_event(missing, keystore, require_pq=False)
+    actor_result = governance.verify_event(actor_mismatch, keystore, require_pq=False)
+    timestamp_result = governance.verify_event(timestamp_mismatch, keystore, require_pq=False)
 
     assert (missing_result.valid, missing_result.reason) == (False, "missing_provenance")
     assert (actor_result.valid, actor_result.reason) == (
@@ -247,7 +247,7 @@ def test_sign_event_and_verify_event_bind_actor_to_signer(tmp_path):
     signed_mismatch = sign_document(
         decoded_mismatch, keys["Review"], ACTORS["Review"]
     )
-    result = governance.verify_event(signed_mismatch, keystore)
+    result = governance.verify_event(signed_mismatch, keystore, require_pq=False)
     assert (result.valid, result.reason) == (False, "actor_signer_mismatch")
 
 
@@ -262,11 +262,11 @@ def test_verify_event_requires_configured_and_granted_role_authorization(tmp_pat
     )
     signed = governance.sign_event(_event("Decision"), key, signer_id)
 
-    missing = governance.verify_event(signed, keystore)
+    missing = governance.verify_event(signed, keystore, require_pq=False)
     assert (missing.valid, missing.reason) == (False, "role_authorization_missing")
 
     keystore.authorize_role(EVENT_ROLE_BY_TYPE["Decision"], "different-provider")
-    denied = governance.verify_event(signed, keystore)
+    denied = governance.verify_event(signed, keystore, require_pq=False)
     assert (denied.valid, denied.reason) == (False, "unauthorized_role")
 
 
@@ -279,7 +279,7 @@ def test_verify_event_rejects_tampered_artifact_claiming_revoked_signer(tmp_path
 
     forged = _tamper_signed_field(signed, "actor", "forged-reviewer")
 
-    result = governance.verify_event(forged, keystore)
+    result = governance.verify_event(forged, keystore, require_pq=False)
 
     assert (result.valid, result.reason) == (False, "invalid_signature")
 
@@ -295,7 +295,7 @@ def test_verify_chain_rejects_events_with_parents_not_already_present(tmp_path):
             governance.sign_event(decision, keys["Decision"], ACTORS["Decision"]),
             governance.sign_event(action, keys["Action"], ACTORS["Action"]),
         ],
-        keystore,
+        keystore, require_pq=False
     )
 
     assert [result.valid for result in results] == [True, False]
@@ -318,7 +318,7 @@ def test_verify_chain_rejects_duplicate_event_ids_without_replacing_parent(tmp_p
             ),
             governance.sign_event(action, keys["Action"], ACTORS["Action"]),
         ],
-        keystore,
+        keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -335,7 +335,7 @@ def test_verify_chain_rejects_duplicate_parent_ids(tmp_path):
     evidence = _event("Evidence", parent_ids=[decision.event_id, decision.event_id])
 
     results = governance.verify_chain(
-        _signed_events([decision, evidence], keys), keystore
+        _signed_events([decision, evidence], keys), keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -356,7 +356,7 @@ def test_verify_chain_rejects_disconnected_and_reverse_order_workflows(tmp_path)
         result.reason == ("verified" if event.event_type == "Decision" else "invalid_root")
         for event, result in zip(
             disconnected,
-            governance.verify_chain(_signed_events(disconnected, keys), keystore),
+            governance.verify_chain(_signed_events(disconnected, keys), keystore, require_pq=False),
         )
     )
 
@@ -370,7 +370,7 @@ def test_verify_chain_rejects_disconnected_and_reverse_order_workflows(tmp_path)
                 parent_ids=[] if index == 0 else [reverse[index - 1].event_id],
             )
         )
-    results = governance.verify_chain(_signed_events(reverse, keys), keystore)
+    results = governance.verify_chain(_signed_events(reverse, keys), keystore, require_pq=False)
     assert results[0].reason == "invalid_root"
     assert all(not result.valid for result in results)
 
@@ -387,7 +387,7 @@ def test_verify_chain_stress_fanout_preserves_parent_integrity(tmp_path):
     data = _signed_events([root] + children, keys)
 
     tracemalloc.start()
-    results = governance.verify_chain(data, keystore)
+    results = governance.verify_chain(data, keystore, require_pq=False)
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
@@ -401,7 +401,7 @@ def test_verify_chain_rejects_decision_with_parents_as_invalid_root(tmp_path):
     keystore, keys = _registered_keystore(tmp_path)
     decision = _event("Decision", parent_ids=["earlier-event"])
 
-    results = governance.verify_chain(_signed_events([decision], keys), keystore)
+    results = governance.verify_chain(_signed_events([decision], keys), keystore, require_pq=False)
 
     assert [(result.valid, result.reason) for result in results] == [
         (False, "invalid_root"),
@@ -413,7 +413,7 @@ def test_verify_chain_rejects_non_decision_without_parent_as_invalid_root(tmp_pa
     keystore, keys = _registered_keystore(tmp_path)
     evidence = _event("Evidence")
 
-    results = governance.verify_chain(_signed_events([evidence], keys), keystore)
+    results = governance.verify_chain(_signed_events([evidence], keys), keystore, require_pq=False)
 
     assert [(result.valid, result.reason) for result in results] == [
         (False, "invalid_root"),
@@ -428,7 +428,7 @@ def test_verify_chain_rejects_second_decision_root(tmp_path):
     second_decision.event_id = "decision-002"
 
     results = governance.verify_chain(
-        _signed_events([decision, second_decision], keys), keystore
+        _signed_events([decision, second_decision], keys), keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -446,7 +446,7 @@ def test_verify_chain_rejects_duplicate_parent_ids(tmp_path):
     )
 
     results = governance.verify_chain(
-        _signed_events([decision, evidence], keys), keystore
+        _signed_events([decision, evidence], keys), keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -463,7 +463,7 @@ def test_verify_chain_requires_parent_event_type_to_precede_child(tmp_path):
     policy = _event("PolicyEvaluation", parent_ids=[action.event_id])
 
     results = governance.verify_chain(
-        _signed_events([decision, action, policy], keys), keystore
+        _signed_events([decision, action, policy], keys), keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -485,7 +485,7 @@ def test_verify_chain_rejects_disconnected_six_event_set(tmp_path):
 
     results = governance.verify_chain(
         _signed_events([decision, evidence, policy, review, action, outcome], keys),
-        keystore,
+        keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -510,7 +510,7 @@ def test_verify_chain_rejects_reverse_order_six_event_set(tmp_path):
 
     results = governance.verify_chain(
         _signed_events([decision, outcome, action, review, policy, evidence], keys),
-        keystore,
+        keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -530,7 +530,7 @@ def test_verify_chain_rejects_reverse_order_six_event_set(tmp_path):
 
 def test_verify_chain_empty_list_returns_empty(tmp_path):
     keystore = SPIFKeyStore(tmp_path / "empty-list-keys")
-    assert governance.verify_chain([], keystore) == []
+    assert governance.verify_chain([], keystore, require_pq=False) == []
 
 
 def test_verify_chain_rejects_self_referential_parent(tmp_path):
@@ -540,7 +540,7 @@ def test_verify_chain_rejects_self_referential_parent(tmp_path):
     evidence = _event("Evidence", parent_ids=["evidence-001"])  # its own event_id
 
     results = governance.verify_chain(
-        _signed_events([decision, evidence], keys), keystore
+        _signed_events([decision, evidence], keys), keystore, require_pq=False
     )
 
     assert [(result.valid, result.reason) for result in results] == [
@@ -552,7 +552,7 @@ def test_verify_chain_rejects_self_referential_parent(tmp_path):
 def test_verify_event_rejects_garbage_bytes(tmp_path):
     keystore, _ = _registered_keystore(tmp_path)
     with pytest.raises(SPIFMagicError):
-        governance.verify_event(b"not a spif document", keystore)
+        governance.verify_event(b"not a spif document", keystore, require_pq=False)
 
 
 def test_verify_event_unknown_signer_on_empty_keystore(tmp_path):
@@ -561,7 +561,7 @@ def test_verify_event_unknown_signer_on_empty_keystore(tmp_path):
     event = _event("Decision")
     data = governance.sign_event(event, key, event.actor)
 
-    decision = governance.verify_event(data, keystore)
+    decision = governance.verify_event(data, keystore, require_pq=False)
     assert (decision.valid, decision.reason) == (False, "unknown_signer")
 
 
@@ -591,7 +591,7 @@ def test_verify_chain_unicode_event_and_actor_ids(tmp_path):
     )
     data = governance.sign_event(event, key, signer)
 
-    results = governance.verify_chain([data], keystore)
+    results = governance.verify_chain([data], keystore, require_pq=False)
     assert [(r.valid, r.reason) for r in results] == [(True, "verified")]
 
 
@@ -611,7 +611,7 @@ def test_verify_chain_allows_only_one_decision_root_per_call(tmp_path):
     second = _event("Decision", actor=ACTORS["Decision"])
     second.event_id = "decision-002"
 
-    results = governance.verify_chain(_signed_events([first, second], keys), keystore)
+    results = governance.verify_chain(_signed_events([first, second], keys), keystore, require_pq=False)
     assert [(r.valid, r.reason) for r in results] == [
         (True, "verified"),
         (False, "invalid_root"),
@@ -644,7 +644,7 @@ def test_verify_chain_thousand_independent_lineages_verified_separately(tmp_path
             events.append(event)
             parent_id = event.event_id
 
-        results = governance.verify_chain(_signed_events(events, keys), keystore)
+        results = governance.verify_chain(_signed_events(events, keys), keystore, require_pq=False)
         assert all(r.valid for r in results), (lineage, [r.reason for r in results if not r.valid])
 
 
@@ -655,6 +655,6 @@ def test_verify_chain_stress_all_duplicate_event_ids(tmp_path):
     keystore, keys = _registered_keystore(tmp_path)
     events = [_event("Decision") for _ in range(1000)]  # all share "decision-001"
 
-    results = governance.verify_chain(_signed_events(events, keys), keystore)
+    results = governance.verify_chain(_signed_events(events, keys), keystore, require_pq=False)
     assert results[0].valid is True
     assert all(r.reason == "duplicate_event_id" for r in results[1:])

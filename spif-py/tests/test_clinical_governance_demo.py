@@ -16,7 +16,7 @@ def test_synthetic_chain_contains_ordered_signed_artifacts_and_verifies():
 
     chain, keystore = build_synthetic_chain()
     events = _events(chain)
-    results = verify_chain(chain, keystore)
+    results = verify_chain(chain, keystore, require_pq=False)
 
     assert [event.event_type for event in events] == [
         "Decision",
@@ -44,7 +44,7 @@ def test_summary_reconstructs_cross_system_case_hand_offs():
 
     chain, keystore = build_synthetic_chain()
     events = _events(chain)
-    summary = summarize_chain(verify_chain(chain, keystore))
+    summary = summarize_chain(verify_chain(chain, keystore, require_pq=False))
 
     assert {event.payload["system"] for event in events} == {
         "recommendation-platform-sim",
@@ -76,7 +76,7 @@ def test_summary_reports_unknown_signer_after_its_trust_root_is_removed():
     chain, keystore = build_synthetic_chain()
     assert keystore.remove_key("recommendation-platform-sim:recommendation-service") is True
 
-    summary = summarize_chain(verify_chain(chain, keystore))
+    summary = summarize_chain(verify_chain(chain, keystore, require_pq=False))
 
     assert summary["valid"] is False
     assert {
@@ -98,7 +98,7 @@ def test_summary_reports_revoked_reviewer_after_chain_creation():
     reviewer_id = "hospital-ehr-sim:clinical-reviewer"
     keystore.revoke(reviewer_id, revoked_at_ms=1_700_000_000_007)
 
-    summary = summarize_chain(verify_chain(chain, keystore))
+    summary = summarize_chain(verify_chain(chain, keystore, require_pq=False))
 
     assert summary["valid"] is False
     assert {

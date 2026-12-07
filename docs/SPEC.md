@@ -827,6 +827,50 @@ that restriction is lifted.) The §7.6 re-attestation flow
 (appending a PQ MULTISIG entry to a historical document) remains
 guidance, not implemented behaviour.
 
+#### 7.9.6 Application profiles: clinical governance
+
+The clinical-governance application profile (the reference
+implementation's `spif.governance`) carries one signed event per
+document and verifies events against a keystore of registered actor
+keys. The profile was originally classical-only; this subsection
+brings it under this section. A governance event is an ordinary SPIF
+document, and no wire-format change is involved.
+
+- **Signing.** A governance writer MAY sign an event classically
+  (`sign_event`, an `"ed25519"` entry) or with the hybrid algorithm
+  (`sign_event_hybrid`, an `"ed25519+ml-dsa-65"` entry whose two
+  components cover the same §7.2 signing body, exactly as
+  `sign_document_hybrid` produces for documents). A hybrid governance
+  entry is emitted under the actor's registered signer id: the
+  verifier resolves the signer's hybrid public keys from the
+  keystore's §7.9.3 entry for that id, so governance events keep
+  their short actor ids in place of the §7.9.1 self-describing form.
+- **Gate.** `verify_event` (and `verify_chain`, per event) applies
+  the §7.9.2 gate with the same tri-state selection as the document
+  surfaces: the default is the PQ-required policy — a genuine
+  classical-only governance event does NOT satisfy it and is refused
+  (reported invalid with reason `pq_required`; a bad signature is
+  still reported `invalid_signature`) — `require_pq=True` selects
+  the §7.9.2 gate (a classical entry is verified classically), and
+  `require_pq=False` is the explicit classical opt-out, preserving
+  the profile's pre-hardening behaviour. One profile-specific rule:
+  the governance keystore verifier is strict for hybrid entries
+  under every gate setting — both components are always verified —
+  because the keystore has no gate modes (§7.9.3); the gate selects
+  the treatment of classical-only entries only.
+- **Pins.** `verify_event` accepts the §7.9.2 consumer pins
+  `expected_signer` and `expected_signers`, under the same identity
+  rule as the document surfaces: a pin matches the attesting signer
+  by signer id or by resolved key material — for a hybrid signer,
+  the material of BOTH components, provisioned from the keystore's
+  registered entries — so a composite key assembled from one
+  signer's ed25519 component and another's ML-DSA-65 component
+  matches neither signer's pin. A governance event has exactly one
+  attesting entry, so the set pin holds exactly when the pinned set
+  contains exactly that signer. When both pins are supplied, both
+  are enforced. A pin failure is reported with reason
+  `expected_signer_mismatch`.
+
 ---
 
 ## 8. Content Identity
