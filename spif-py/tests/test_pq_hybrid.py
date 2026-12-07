@@ -109,12 +109,18 @@ class TestRoundTrip:
         doc = SPIFReader().decode(hybrid_artifact)
         assert doc.signature.algorithm == HYBRID_ALGORITHM
         assert len(doc.signature.signature) == HYBRID_SIG_LEN == 3373
-        assert verify_hybrid_signature(hybrid_artifact) is True
+        # §7.10 (v1.5): the strict hybrid verifier no longer blesses
+        # an UNPINNED unbound entry (the round trip's cryptography is
+        # asserted on the reader surface in TestReaderGateModes).
+        assert verify_hybrid_signature(hybrid_artifact) is False
 
     def test_report_shape_matches_conformance_fields(self, hybrid_artifact):
         report = verify_hybrid_report(hybrid_artifact)
-        assert report.trust_status == "VALID"
-        assert report.signature_status == "valid"
+        # §7.10: the bool-derived report maps the unpinned unbound
+        # artifact to INVALID (the strict verifier's verdict); the
+        # field SHAPE is what this test pins.
+        assert report.trust_status == "INVALID"
+        assert report.signature_status == "invalid"
         assert report.timestamp_status == "absent"
         assert report.forged_revocations == 0
         assert report.references == []

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-Builder for the PQ hybrid conformance cases (SPIF v1.4, SPEC §7.9).
+Builder for the PQ hybrid conformance cases (SPIF v1.4, SPEC §7.9;
+v1.5 §7.10 cases added 2026-12-07).
 
-Appends cases 12-15 (hybrid ``ed25519+ml-dsa-65``) to the kit's
-manifest.json. The v1.3 builder (build_vectors.py) owns cases 01-11 and
-is untouched; this script replaces only its own cases, so the two
-builders can run in either order.
+Appends cases 12-15 (hybrid ``ed25519+ml-dsa-65``) and 35-38
+(signer-bound hybrid ``ed25519+ml-dsa-65-bound`` and the §7.10 cap)
+to the kit's manifest.json. The v1.3 builder (build_vectors.py) owns
+cases 01-11 and is untouched; this script replaces only its own
+cases, so the two builders can run in either order.
 
 Determinism note: unlike cases 01-11, hybrid artifacts are NOT
 byte-identical across builds. FIPS 204 hedged signing is randomized and
@@ -32,16 +34,20 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from spif import Node, Provenance, SPIFDocument, SPIFReader, SPIFWriter
 from spif.crypto import sign_document
 from spif.pq_hybrid import (
+    BOUND_HYBRID_ALGORITHM,
     HYBRID_ALGORITHM,
     generate_ml_dsa_65_keypair,
+    hybrid_signer_id,
+    parse_hybrid_signer,
     sign_document_hybrid,
+    sign_document_hybrid_bound,
 )
 from spif.types import Signature
 
 HERE = Path(__file__).resolve().parent
 ART = HERE / "artifacts"
 TS0 = 1_700_000_000_000
-PQ_CASE_IDS = {"12", "13", "14", "15"}
+PQ_CASE_IDS = {"12", "13", "14", "15", "35", "36", "37", "38"}
 
 
 def _test_ed_key(label: str) -> Ed25519PrivateKey:
@@ -107,18 +113,44 @@ def main() -> None:
         SPIFWriter().encode(doc)
     )
 
+    # --- v1.5 (§7.10) signer-binding cases --------------------------------
+    bound = sign_document_hybrid_bound(
+        _doc("bound hybrid conformance fact"), ed_key, ml_sk, ml_pk)
+    (ART / "35_bound_valid.spif").write_bytes(bound)
+    # Case 37 is the same artifact under the classical gate (default
+    # adapter): a bound entry earns VALID there too — the ed25519
+    # component over the transcript carries it.
+    (ART / "37_bound_valid_classical.spif").write_bytes(bound)
+
+    other_ml_pk, _other_ml_sk = generate_ml_dsa_65_keypair()
+    bound_doc = SPIFReader().decode(bound)
+    ed_pub, _ml_pub = parse_hybrid_signer(bound_doc.signature.signer)
+    bound_doc.signature = Signature(
+        algorithm=BOUND_HYBRID_ALGORITHM,
+        signer=hybrid_signer_id(ed_pub, other_ml_pk),
+        signature=bound_doc.signature.signature,
+    )
+    (ART / "36_bound_splice.spif").write_bytes(SPIFWriter().encode(bound_doc))
+
+    # Case 38 is case 12's artifact under the classical gate: a
+    # genuine unbound entry, unpinned, is capped at UNBOUND (§7.10).
+    (ART / "38_unbound_capped_classical.spif").write_bytes(valid)
+
     cases = [
         {
             "id": "12",
             "name": "hybrid_valid",
             "description": "Hybrid ed25519+ml-dsa-65 signed artifact (SPEC 7.9). "
                            "Strict hybrid verification (require_pq gate mode): "
-                           "both components valid -> VALID. Executed by the "
-                           "pq_hybrid adapter (spif.trust, require_pq).",
+                           "both components valid. Since SPEC 7.10 (v1.5) the "
+                           "unpinned unbound construction is capped: trust "
+                           "UNBOUND, signature valid (was VALID before v1.5). "
+                           "Executed by the pq_hybrid adapter (spif.trust, "
+                           "require_pq).",
             "artifact": "artifacts/12_hybrid_valid.spif",
             "adapter": "pq_hybrid",
             "inputs": {},
-            "expected": _expected("VALID", "valid"),
+            "expected": _expected("UNBOUND", "valid"),
         },
         {
             "id": "13",
@@ -150,6 +182,53 @@ def main() -> None:
             "adapter": "pq_hybrid",
             "inputs": {},
             "expected": _expected("INVALID", "invalid"),
+        },
+        {
+            "id": "35",
+            "name": "bound_valid",
+            "description": "Signer-bound hybrid ed25519+ml-dsa-65-bound artifact "
+                           "(SPEC 7.10): both components sign the binding "
+                           "transcript committing to both public keys. Strict "
+                           "verification (require_pq gate mode) -> VALID "
+                           "unpinned. Executed by the pq_hybrid adapter.",
+            "artifact": "artifacts/35_bound_valid.spif",
+            "adapter": "pq_hybrid",
+            "inputs": {},
+            "expected": _expected("VALID", "valid"),
+        },
+        {
+            "id": "36",
+            "name": "bound_splice",
+            "description": "Bound artifact whose signer field's ML-DSA-65 half "
+                           "was swapped for another keypair's (components "
+                           "unchanged): the transcript names the original "
+                           "pairing, so both legs fail -> INVALID (SPEC 7.10). "
+                           "Executed by the pq_hybrid adapter.",
+            "artifact": "artifacts/36_bound_splice.spif",
+            "adapter": "pq_hybrid",
+            "inputs": {},
+            "expected": _expected("INVALID", "invalid"),
+        },
+        {
+            "id": "37",
+            "name": "bound_valid_classical",
+            "description": "Case 35's bound artifact under the CLASSICAL gate "
+                           "(default adapter): the ed25519 component over the "
+                           "binding transcript carries it -> VALID (SPEC 7.10).",
+            "artifact": "artifacts/37_bound_valid_classical.spif",
+            "inputs": {},
+            "expected": _expected("VALID", "valid"),
+        },
+        {
+            "id": "38",
+            "name": "unbound_capped_classical",
+            "description": "Case 12's genuine unbound hybrid artifact under the "
+                           "CLASSICAL gate (default adapter): components "
+                           "verify, but the unbound construction is capped at "
+                           "UNBOUND unpinned (SPEC 7.10); signature valid.",
+            "artifact": "artifacts/38_unbound_capped_classical.spif",
+            "inputs": {},
+            "expected": _expected("UNBOUND", "valid"),
         },
     ]
 

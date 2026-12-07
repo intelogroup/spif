@@ -137,16 +137,24 @@ def forged(original, tampered_genuine) -> bytes:
 
 class TestControls:
     def test_genuine_hybrid_verifies_everywhere(self, original):
-        assert verify_hybrid_signature(original) is True
+        # §7.10 (v1.5) verdict update: the genuine artifact is an
+        # UNPINNED UNBOUND construction — the bool reader surface
+        # still verifies it everywhere, but the strict hybrid
+        # verifier no longer blesses unpinned unbound entries and
+        # the trust status is capped at UNBOUND.
+        assert verify_hybrid_signature(original) is False
         assert SPIFReader().verify_signature(original) is True
         assert SPIFReader(require_pq=True).verify_signature(original) is True
-        assert verify_artifact(original, require_pq=True).trust_status == "VALID"
+        assert verify_artifact(original, require_pq=True).trust_status == "UNBOUND"
 
     def test_genuine_tampered_content_control(self, tampered_genuine):
-        # Both components genuine over the tampered body -> valid.
-        # The forged artifact differs ONLY in the transplanted
-        # ML-DSA component.
-        assert verify_hybrid_signature(tampered_genuine) is True
+        # Both components genuine over the tampered body -> the
+        # cryptography verifies (capped UNBOUND post-§7.10, not
+        # INVALID). The forged artifact differs ONLY in the
+        # transplanted ML-DSA component.
+        assert verify_hybrid_signature(tampered_genuine) is False
+        assert verify_artifact(
+            tampered_genuine, require_pq=True).trust_status == "UNBOUND"
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +244,9 @@ class TestClassicalOnlyExposure:
         }
         report = verify_artifact(forged, require_pq=False)
         assert report.gate_mode == "classical"
-        assert report.trust_status == "VALID"
+        # §7.10 (v1.5): the classical exposure is capped — UNBOUND,
+        # not VALID (signature axis and legs unchanged).
+        assert report.trust_status == "UNBOUND"
         assert report.signature_status == "valid"
         assert report.legs_verified[0]["legs"] == {
             "ed25519": "verified",
@@ -249,7 +259,8 @@ class TestClassicalOnlyExposure:
             sig.algorithm, sig.signer, sig.signature, _body(forged),
             require_pq=False,
         )
-        assert assessment.status == "valid"
+        # §7.10: capped at "unbound" (was "valid"); legs unchanged.
+        assert assessment.status == "unbound"
         assert assessment.legs == {
             "ed25519": "verified",
             "ml-dsa-65": "not-checked",
@@ -364,10 +375,10 @@ class TestAlgorithmLabelConfusion:
         """CHARACTERIZATION: hybrid label + genuine 3373-byte
         signature, but the signer field carries ONLY the ed25519 key
         (32-byte form, not the §7.9.1 concatenated form).
-        Classical assessment resolves the ed component and calls it
-        valid; require_pq reports UNVERIFIABLE (ML-DSA key
-        unresolvable) — never VALID — and the strict hybrid verifier
-        rejects it."""
+        Classical assessment resolves the ed component and verifies
+        it (post-§7.10 the status is the capped "unbound"); require_pq
+        reports UNVERIFIABLE (ML-DSA key unresolvable) — never VALID
+        — and the strict hybrid verifier rejects it."""
         sig = SPIFReader().decode(original).signature
         confused = _with_signature(
             original,
@@ -380,7 +391,7 @@ class TestAlgorithmLabelConfusion:
         assert assess_pq_entry(
             entry.algorithm, entry.signer, entry.signature, body,
             require_pq=False,
-        ).status == "valid"
+        ).status == "unbound"
         assert assess_pq_entry(
             entry.algorithm, entry.signer, entry.signature, body,
             require_pq=True,
@@ -442,14 +453,18 @@ class TestPQOnlyGap:
     def test_no_pq_only_signing_api_CHARACTERIZATION(self, victim):
         """CHARACTERIZATION (round-3 update): the gap this test
         originally pinned is CLOSED by Fix 3 — the shipped signing
-        surface now has three document signers: crypto.sign_document
-        (ed25519 only), pq_hybrid.sign_document_hybrid, and
-        pq_hybrid.sign_document_pq_only, and __all__ exposes both
-        pq_hybrid signers."""
+        surface now has four document signers: crypto.sign_document
+        (ed25519 only), pq_hybrid.sign_document_hybrid,
+        pq_hybrid.sign_document_pq_only, and — since §7.10 (v1.5) —
+        pq_hybrid.sign_document_hybrid_bound; __all__ exposes all
+        three pq_hybrid signers."""
         import spif.pq_hybrid as pq
 
         doc_signers = [n for n in pq.__all__ if n.startswith("sign_document")]
-        assert doc_signers == ["sign_document_hybrid", "sign_document_pq_only"]
+        assert doc_signers == [
+            "sign_document_hybrid", "sign_document_pq_only",
+            "sign_document_hybrid_bound",
+        ]
         # And the classical signer really is classical-only:
         data = sign_document(_doc("classical"), victim.ed_private_key)
         assert SPIFReader().decode(data).signature.algorithm == "ed25519"

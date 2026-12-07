@@ -78,7 +78,10 @@ def _assess(alg, signer, sig, require_pq, known=None):
 class TestHybridDowngradeGateModes:
     def test_control_both_legs_valid_require_pq(self, hybrid):
         a = _assess(HYBRID_ALGORITHM, hybrid["signer"], hybrid["sig"], True)
-        assert a.status == "valid"
+        # §7.10 (v1.5): both legs verify (the control's point, kept
+        # in the legs), but an unpinned unbound entry's status is
+        # capped at "unbound" (was "valid").
+        assert a.status == "unbound"
         # Both legs were actually checked — as data, not prose.
         assert a.legs == {"ed25519": "verified", "ml-dsa-65": "verified"}
 
@@ -118,9 +121,12 @@ class TestHybridDowngradeGateModes:
         # §7.9 classical gate mode accepts on the ed25519 leg alone —
         # and says so in the legs: the ML-DSA component is recorded
         # not-checked, so no consumer has to guess which legs ran.
+        # §7.10 (v1.5) caps the STATUS: provisioning (known_keys)
+        # resolves the key but is not a signer pin, so the entry is
+        # "unbound", not "valid". The legs are unchanged.
         known = {"victim-id": base64.b64encode(hybrid["ed_pk"]).decode()}
         a = _assess(HYBRID_ALGORITHM, "victim-id", hybrid["sig"], False, known)
-        assert a.status == "valid"
+        assert a.status == "unbound"
         assert a.legs == {"ed25519": "verified", "ml-dsa-65": "not-checked"}
 
     def test_pq_only_entry_classical_mode_legs_unsupported(self, hybrid):
@@ -217,7 +223,15 @@ class TestPinnedKeystoreTrust:
             _doc(), victim.ed_private_key, victim.ml_secret_key,
             victim.ml_public_key, signer_id=HYBRID_PINNED_ID,
         )
+        # §7.10 (v1.5): known_keys provisioning resolves the named
+        # signer's material but is not a signer pin — the genuine
+        # unbound artifact is capped at UNBOUND (was VALID). With an
+        # actual pin (expected_signer) it is VALID, as before.
         r = verify_artifact(good, known_keys=known, require_pq=True)
+        assert r.trust_status == "UNBOUND", r
+        r = verify_artifact(
+            good, known_keys=known, require_pq=True,
+            expected_signer=HYBRID_PINNED_ID)
         assert r.trust_status == "VALID", r
 
         bad = sign_document_hybrid(
@@ -268,8 +282,12 @@ class TestStructuredVerdictFields:
             _doc(), pair.ed_private_key, pair.ml_secret_key, pair.ml_public_key)
         signer = pair.signer_id
 
+        # §7.10 (v1.5): the structured fields are unchanged — gate
+        # mode, legs, signer_trust — but the trust status of a
+        # genuine unpinned unbound artifact is capped at UNBOUND in
+        # both modes (was VALID).
         r = verify_artifact(data, require_pq=False)  # classical gate mode
-        assert r.trust_status == "VALID", r
+        assert r.trust_status == "UNBOUND", r
         assert r.gate_mode == "classical"
         assert r.legs_verified == [{
             "signer": signer,
@@ -279,7 +297,7 @@ class TestStructuredVerdictFields:
         assert r.signer_trust == {signer: "resolved"}
 
         r = verify_artifact(data, require_pq=True)
-        assert r.trust_status == "VALID", r
+        assert r.trust_status == "UNBOUND", r
         assert r.gate_mode == "require_pq"
         assert r.legs_verified == [{
             "signer": signer,

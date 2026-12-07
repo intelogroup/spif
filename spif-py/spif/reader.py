@@ -1451,7 +1451,9 @@ class SPIFReader:
                         "Signer pin mismatch: entry signer does not "
                         "match the pinned signer"
                     )
-            if sig_obj.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65"):
+            if sig_obj.algorithm in (
+                "ed25519+ml-dsa-65", "ml-dsa-65", "ed25519+ml-dsa-65-bound"
+            ):
                 # SPEC §7.9.2 gate assessment (lazy import: pq_hybrid
                 # imports this module).
                 from .pq_hybrid import assess_pq_entry
@@ -1463,7 +1465,10 @@ class SPIFReader:
                     body_to_sign,
                     require_pq=require_pq,
                 )
-                if assessment.status == "valid":
+                if assessment.status in ("valid", "unbound"):
+                    # Bool surface: cryptographic validity under the
+                    # gate in force. The §7.10 UNBOUND cap lives on
+                    # status surfaces (spif.trust), not here.
                     return
                 if assessment.status == "invalid":
                     raise SPIFSignatureError(

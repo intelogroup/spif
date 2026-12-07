@@ -46,6 +46,10 @@ pub const TRUST_INVALID: &str = "INVALID";
 pub const TRUST_REVOKED: &str = "REVOKED";
 pub const TRUST_UNSIGNED: &str = "UNSIGNED";
 pub const TRUST_UNVERIFIABLE: &str = "UNVERIFIABLE";
+/// SPEC §7.10: signatures cryptographically valid, but at least one
+/// entry uses the unbound hybrid construction and no consumer pin
+/// vouches for its key pairing.
+pub const TRUST_UNBOUND: &str = "UNBOUND";
 
 pub const TS_VERIFIED: &str = "verified";
 pub const TS_UNVERIFIED: &str = "unverified";
@@ -553,6 +557,34 @@ fn verify_ed25519(key: &VerifyingKey, signature_bytes: &[u8], body: &[u8]) -> bo
 
 pub const ALG_HYBRID: &str = "ed25519+ml-dsa-65";
 pub const ALG_ML_DSA_65: &str = "ml-dsa-65";
+/// Signer-bound hybrid (SPEC §7.10): both components sign the binding
+/// transcript, committing them to the resolved key pairing.
+pub const ALG_HYBRID_BOUND: &str = "ed25519+ml-dsa-65-bound";
+
+/// Domain separator of the §7.10 binding transcript — exactly these
+/// 18 ASCII bytes, no length prefix, no terminator (framing pinned
+/// in §7.10.1).
+pub const BINDING_TRANSCRIPT_PREFIX: &[u8] = b"SPIF-HYBRID-BIND-1";
+
+/// The §7.10 binding transcript: the domain separator, then the
+/// resolved ed25519 public key (32 bytes), the resolved ML-DSA-65
+/// public key (1952 bytes), and the complete signing body. Mirrors
+/// `spif.pq_hybrid.bound_signing_transcript`.
+pub fn bound_signing_transcript(
+    ed_public: &[u8],
+    ml_public: &[u8],
+    signing_body: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        BINDING_TRANSCRIPT_PREFIX.len() + ed_public.len() + ml_public.len()
+            + signing_body.len(),
+    );
+    out.extend_from_slice(BINDING_TRANSCRIPT_PREFIX);
+    out.extend_from_slice(ed_public);
+    out.extend_from_slice(ml_public);
+    out.extend_from_slice(signing_body);
+    out
+}
 
 const ML_DSA_65_PUBLIC_KEY_LEN: usize = 1952;
 const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
@@ -566,6 +598,11 @@ pub enum PqOutcome {
     Valid,
     Invalid,
     Unverifiable(String),
+    /// §7.10: the entry's checked components verified, but the entry
+    /// uses the unbound hybrid construction and no signer pin
+    /// vouches for its key pairing — cryptographically valid, trust
+    /// capped. Only produced when the binding policy is on.
+    Unbound,
 }
 
 /// True when this build carries an ML-DSA-65 implementation (the `pq`
@@ -627,7 +664,9 @@ pub fn resolve_signer_keys(
     if let Some(map) = known_keys {
         if let Some(mapped) = map.get(signer_id) {
             if let Ok(raw) = STANDARD.decode(mapped) {
-                if algorithm == ALG_HYBRID && raw.len() == HYBRID_PUBLIC_KEY_LEN {
+                if (algorithm == ALG_HYBRID || algorithm == ALG_HYBRID_BOUND)
+                    && raw.len() == HYBRID_PUBLIC_KEY_LEN
+                {
                     return (Some(raw[..32].to_vec()), Some(raw[32..].to_vec()));
                 }
                 if algorithm == ALG_ML_DSA_65 && raw.len() == ML_DSA_65_PUBLIC_KEY_LEN {
@@ -640,7 +679,7 @@ pub fn resolve_signer_keys(
             }
         }
     }
-    if algorithm == ALG_HYBRID {
+    if algorithm == ALG_HYBRID || algorithm == ALG_HYBRID_BOUND {
         match parse_hybrid_signer(signer_id) {
             Some((ed, ml)) => (Some(ed), Some(ml)),
             None => (None, None),
@@ -655,6 +694,14 @@ pub fn resolve_signer_keys(
 /// The §7.9.2 gate assessment for one PQ-algorithm signature entry —
 /// the single function the reader, the trust layer, and revocation
 /// authority all share. Mirrors `spif.pq_hybrid.assess_pq_entry`.
+///
+/// `binding_policy` is the §7.10 cap on the unbound construction:
+/// when on and the caller supplies no matching signer pin (the trust
+/// layer folds its pin state into this flag), an unbound hybrid
+/// entry whose checked components verify reports
+/// [`PqOutcome::Unbound`], not Valid. Revocation authority passes
+/// `false`: statements keep the unbound construction and their
+/// pre-binding verdicts.
 pub fn assess_pq_entry(
     algorithm: &str,
     signer_id: &str,
@@ -662,8 +709,18 @@ pub fn assess_pq_entry(
     body: &[u8],
     known_keys: Option<&HashMap<String, String>>,
     require_pq: bool,
+    binding_policy: bool,
 ) -> PqOutcome {
-    if algorithm == ALG_HYBRID {
+    if algorithm == ALG_HYBRID || algorithm == ALG_HYBRID_BOUND {
+        let bound = algorithm == ALG_HYBRID_BOUND;
+        // The §7.10 cap, applied only on cryptographic success.
+        let capped = |valid: PqOutcome| {
+            if binding_policy && !bound {
+                PqOutcome::Unbound
+            } else {
+                valid
+            }
+        };
         if signature_bytes.len() != HYBRID_SIGNATURE_LEN {
             // A shortened/relabelled hybrid signature is malformed, not
             // merely unverified — in BOTH gate modes (§7.9.2).
@@ -671,6 +728,24 @@ pub fn assess_pq_entry(
         }
         let (ed_sig, ml_sig) = signature_bytes.split_at(64);
         let (ed_pk, ml_pk) = resolve_signer_keys(signer_id, algorithm, known_keys);
+        // §7.10.1: bound components cover the binding transcript of
+        // the RESOLVED keys — without the ML-DSA key the transcript
+        // cannot even be formed, in any gate mode, so the entry is
+        // unverifiable (never a classical fallback to the bare body).
+        let message: Vec<u8> = if bound {
+            match (&ed_pk, &ml_pk) {
+                (Some(ed), Some(ml)) => bound_signing_transcript(ed, ml, body),
+                _ => {
+                    return PqOutcome::Unverifiable(format!(
+                        "bound entry for signer {signer_id} cannot be \
+                         verified without the resolved key material \
+                         (SPEC §7.10.1)"
+                    ))
+                }
+            }
+        } else {
+            body.to_vec()
+        };
         let ed_key = match &ed_pk {
             Some(raw) => match <[u8; 32]>::try_from(raw.as_slice()) {
                 Ok(bytes) => match VerifyingKey::from_bytes(&bytes) {
@@ -693,14 +768,14 @@ pub fn assess_pq_entry(
                 ))
             }
         };
-        if !verify_ed25519(&ed_key, ed_sig, body) {
+        if !verify_ed25519(&ed_key, ed_sig, &message) {
             return PqOutcome::Invalid;
         }
         if !require_pq {
             // Classical gate: the ed25519 component is the verdict. The
             // ML-DSA component is checked (and the artifact upgraded)
             // by require_pq verifiers (§7.9.2).
-            return PqOutcome::Valid;
+            return capped(PqOutcome::Valid);
         }
         let ml_pk = match &ml_pk {
             Some(pk) => pk,
@@ -718,8 +793,8 @@ pub fn assess_pq_entry(
                     .to_string(),
             );
         }
-        if verify_ml_dsa_65(ml_pk, ml_sig, body) {
-            PqOutcome::Valid
+        if verify_ml_dsa_65(ml_pk, ml_sig, &message) {
+            capped(PqOutcome::Valid)
         } else {
             PqOutcome::Invalid
         }
@@ -840,15 +915,21 @@ pub fn statement_is_authoritative(
     }
     let declared = signer_algorithms.and_then(|m| m.get(&stmt.signer));
     if let Some(alg) = declared {
-        if alg == ALG_HYBRID || alg == ALG_ML_DSA_65 {
+        if alg == ALG_HYBRID || alg == ALG_ML_DSA_65 || alg == ALG_HYBRID_BOUND {
+            // §7.10.2 statement scope: statements have no bound form —
+            // a bound signer's statement uses the unbound hybrid
+            // construction, assessed as one, with the binding cap
+            // off (statements keep their pre-binding verdicts).
+            let stmt_alg = if alg == ALG_HYBRID_BOUND { ALG_HYBRID } else { alg };
             return matches!(
                 assess_pq_entry(
-                    alg,
+                    stmt_alg,
                     &stmt.signer,
                     &stmt.signature,
                     &statement_signing_bytes(stmt),
                     known_keys,
                     true,
+                    false,
                 ),
                 PqOutcome::Valid
             );
@@ -1146,7 +1227,9 @@ fn pin_material(
     signer_id: &str,
     known_keys: &HashMap<String, String>,
 ) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
-    if algorithm == ALG_HYBRID || algorithm == ALG_ML_DSA_65 {
+    if algorithm == ALG_HYBRID || algorithm == ALG_ML_DSA_65
+        || algorithm == ALG_HYBRID_BOUND
+    {
         let (ed, ml) = resolve_signer_keys(signer_id, algorithm, Some(known_keys));
         if ed.is_none() && ml.is_none() {
             return None;
@@ -1301,6 +1384,7 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
         let body = signing_body_of(data);
         let mut any_invalid = false;
         let mut any_unverifiable = false;
+        let mut any_unbound = false;
         let mut verified = 0usize;
         for sig in &sigs {
             // Consumer pins: every entry must match the pinned
@@ -1333,9 +1417,27 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
                     continue;
                 }
             }
-            if sig.algorithm == ALG_HYBRID || sig.algorithm == ALG_ML_DSA_65 {
+            if sig.algorithm == ALG_HYBRID || sig.algorithm == ALG_ML_DSA_65
+                || sig.algorithm == ALG_HYBRID_BOUND
+            {
                 // §7.9.2 gate assessment (v1.4): one shared function
-                // decides validity for both gate modes.
+                // decides validity for both gate modes. §7.10: the
+                // binding cap is lifted for an entry a consumer pin
+                // vouches for — the singular pin (already enforced
+                // above: reaching here means it matched) or a matching
+                // member of the signer set pin (exact-set equality is
+                // enforced after the loop, as in Python).
+                let entry_pinned = opts.expected_signer.is_some()
+                    || opts.expected_signers.as_ref().is_some_and(|pins| {
+                        pins.iter().any(|pin| {
+                            signer_matches_pin(
+                                &sig.algorithm,
+                                &sig.signer,
+                                pin,
+                                &opts.known_keys,
+                            )
+                        })
+                    });
                 match assess_pq_entry(
                     &sig.algorithm,
                     &sig.signer,
@@ -1343,8 +1445,14 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
                     body,
                     Some(&opts.known_keys),
                     require_pq_eff,
+                    !entry_pinned,
                 ) {
                     PqOutcome::Valid => verified += 1,
+                    PqOutcome::Unbound => {
+                        // Cryptographically valid; trust capped (§7.10).
+                        verified += 1;
+                        any_unbound = true;
+                    }
                     PqOutcome::Invalid => any_invalid = true,
                     PqOutcome::Unverifiable(why) => {
                         any_unverifiable = true;
@@ -1442,7 +1550,14 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
             report.trust_status = TRUST_INVALID.to_string();
         } else if verified == sigs.len() {
             report.signature_status = "valid".to_string();
-            report.trust_status = TRUST_VALID.to_string();
+            // §7.10 aggregation: INVALID > UNVERIFIABLE > UNBOUND >
+            // VALID. signature_status stays the cryptographic axis —
+            // capped entries' signatures DID verify.
+            report.trust_status = if any_unbound {
+                TRUST_UNBOUND.to_string()
+            } else {
+                TRUST_VALID.to_string()
+            };
         } else {
             report.signature_status = "unverifiable".to_string();
             report.trust_status = TRUST_UNVERIFIABLE.to_string();
@@ -1493,7 +1608,11 @@ pub fn verify_artifact(data: &[u8], opts: &VerifyOptions) -> VerificationReport 
             report.forged_revocations += 1;
         }
     }
-    if !report.revocations_applied.is_empty() && report.trust_status == TRUST_VALID {
+    if !report.revocations_applied.is_empty()
+        && (report.trust_status == TRUST_VALID || report.trust_status == TRUST_UNBOUND)
+    {
+        // A valid revocation retracts an unbound artifact exactly as
+        // a valid one (§7.10.2).
         report.trust_status = TRUST_REVOKED.to_string();
     }
 

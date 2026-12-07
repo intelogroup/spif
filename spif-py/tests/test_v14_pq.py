@@ -153,17 +153,21 @@ class TestGateMatrix:
     def test_hybrid_artifact_both_modes(self, hybrid_artifact):
         from spif.trust import verify_artifact
 
-        assert verify_artifact(hybrid_artifact).trust_status == "VALID"
+        # §7.10 (v1.5): a genuine unbound hybrid, unpinned, is capped
+        # at UNBOUND in both modes (was VALID); the signature axis
+        # still reports the cryptographic verdict.
+        assert verify_artifact(hybrid_artifact).trust_status == "UNBOUND"
         r = verify_artifact(hybrid_artifact, require_pq=True)
-        assert r.trust_status == "VALID"
+        assert r.trust_status == "UNBOUND"
         assert r.signature_status == "valid"
 
     def test_hybrid_tampered_ml_component(self, hybrid_artifact):
         from spif.trust import verify_artifact
 
         bad = _mutate_signature(hybrid_artifact, lambda s: _flip(s, 64 + 500))
-        # Classical: ed25519 component carries it (the §7.5 rule).
-        assert verify_artifact(bad, require_pq=False).trust_status == "VALID"
+        # Classical: ed25519 component carries it cryptographically
+        # (the §7.5 rule); §7.10 caps the trust verdict at UNBOUND.
+        assert verify_artifact(bad, require_pq=False).trust_status == "UNBOUND"
         # require_pq: the PQ failure is decisive.
         assert verify_artifact(bad, require_pq=True).trust_status == "INVALID"
 
@@ -229,10 +233,12 @@ class TestCLI:
         return p
 
     def test_plain_verify_hybrid(self, tmp_path, hybrid_artifact):
+        # §7.10 (v1.5): an unpinned unbound hybrid reports UNBOUND
+        # (exit 1), not VALID — the CLI is a status surface.
         p = self._write(tmp_path, "h.spif", hybrid_artifact)
         result = self._run("verify", p)
-        assert result.exit_code == 0
-        assert "VALID" in result.output
+        assert result.exit_code == 1
+        assert "UNBOUND" in result.output
 
     def test_plain_verify_pq_only_is_valid(self, tmp_path, pq_only_artifact):
         # Round-3 characterization: under the PQ-required default the
@@ -245,10 +251,11 @@ class TestCLI:
         assert "VALID" in result.output
 
     def test_trust_verify_hybrid(self, tmp_path, hybrid_artifact):
+        # §7.10 (v1.5): UNBOUND, exit 1 (was VALID, exit 0).
         p = self._write(tmp_path, "h.spif", hybrid_artifact)
         result = self._run("verify", "--trust", p)
-        assert result.exit_code == 0
-        assert "VALID" in result.output
+        assert result.exit_code == 1
+        assert "UNBOUND" in result.output
 
     def test_trust_classical_vs_require_pq_on_tampered_ml(
         self, tmp_path, hybrid_artifact
@@ -257,9 +264,10 @@ class TestCLI:
             tmp_path, "bad.spif",
             _mutate_signature(hybrid_artifact, lambda s: _flip(s, 64 + 500)),
         )
+        # Classical: the ed25519 leg verifies; §7.10 caps at UNBOUND.
         classical = self._run("verify", "--trust", "--classical", p)
-        assert classical.exit_code == 0
-        assert "VALID" in classical.output
+        assert classical.exit_code == 1
+        assert "UNBOUND" in classical.output
         strict = self._run("verify", "--trust", "--require-pq", p)
         assert strict.exit_code == 1
         assert "INVALID" in strict.output
@@ -458,7 +466,9 @@ class TestHybridRevocation:
             hybrid_pair.ml_public_key,  # signer id stays the artifact's
         )
         r = verify_artifact(hybrid_artifact, revocations=[stmt])
-        assert r.trust_status == "VALID"
+        # §7.10: the artifact itself is capped UNBOUND (unpinned
+        # unbound construction); the forgery verdict is unchanged.
+        assert r.trust_status == "UNBOUND"
         assert r.forged_revocations == 1
         assert other_pk != hybrid_pair.ml_public_key
 
@@ -475,7 +485,8 @@ class TestHybridRevocation:
             signer_id=hybrid_pair.signer_id,
         )
         r = verify_artifact(hybrid_artifact, revocations=[stmt])
-        assert r.trust_status == "VALID"
+        # §7.10: capped UNBOUND as above; forgery verdict unchanged.
+        assert r.trust_status == "UNBOUND"
         assert r.forged_revocations == 1
         assert r.revocations_applied == []
 
@@ -514,7 +525,10 @@ class TestCrossImplementationIntegrated:
         )
         data = writer.encode(doc)
         r = verify_artifact(data, require_pq=True)
-        assert r.trust_status == "VALID"
+        # The cross-implementation component verifies (the point of
+        # this test); §7.10 caps the unpinned unbound verdict.
+        assert r.trust_status == "UNBOUND"
+        assert r.signature_status == "valid"
 
 
 # ---------------------------------------------------------------------------
