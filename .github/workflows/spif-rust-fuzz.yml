@@ -10,7 +10,7 @@ on:
       - "spif-rust/**"
       - ".github/workflows/spif-rust-fuzz.yml"
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "0 3 * * 3"
 
 permissions:
   contents: read
