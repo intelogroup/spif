@@ -1,6 +1,7 @@
 # SPIF Documentation
 
 - [Wire format specification](SPEC.md) — the external interface: chunk layout, encoding, signing. Start here if you're implementing a reader/writer.
+- [Agent provenance profile (draft amendment)](PROVENANCE-PROFILE.md) — proposed §7.11: run/segment records, delegation certificates, chain verification. Draft, not part of the specification.
 - [Security policy](../SECURITY.md) — how to report a vulnerability, key derivation, signature scheme, threat coverage.
 - [IETF draft](../draft-ietf-spif-00.md) — standards-track draft of the format.
 - [Benchmarks](BENCHMARKS.md) — serialization and provenance/attestation comparisons.
