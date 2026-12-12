@@ -58,6 +58,20 @@ the implementation:
   failure, or an INVALID certificate or receipt document — keeps
   the link INVALID. Only a link whose components are all
   non-INVALID is demoted to UNVERIFIABLE.
+- Checkpoint-seal time anchoring (§7.8) is reported per seal in the
+  chain report's ``anchors`` — evidence on the same footing as
+  ``scope_findings``: an anchor state NEVER changes a link status
+  or the chain status (§7.8: a failed or absent anchor is not a
+  trust failure of the artifact; §7.11.6: no verdict in the section
+  gates on a clock reading). States: ``anchored`` (a TIMESTAMP
+  chunk's countersignature verifies over the seal's digest, and the
+  authority is among the consumer's TSA pins when pins are
+  supplied), ``unanchored`` (no TIMESTAMP chunk), ``anchor_invalid``
+  (a chunk is present but malformed, or its countersignature does
+  not verify over the seal's digest), and ``unverified`` (the
+  countersignature verifies but the consumer's TSA pins name other
+  authorities, or the authority is not a self-describing key so the
+  countersignature cannot be checked at all).
 """
 
 from __future__ import annotations
@@ -76,7 +90,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from .crypto import sign_document
-from .format import NODE_CONCEPT, cbor_deterministic
+from .format import (
+    CHUNK_CHECKSUM,
+    CHUNK_TIMESTAMP,
+    MAGIC,
+    NODE_CONCEPT,
+    cbor_deterministic,
+)
 from .pq_hybrid import (
     BOUND_HYBRID_ALGORITHM,
     HYBRID_ALGORITHM,
@@ -88,8 +108,14 @@ from .pq_hybrid import (
     sign_document_hybrid_bound,
     signer_matches_pin,
 )
-from .reader import SPIFReader
-from .trust import artifact_digest, verify_artifact
+from .reader import SPIFReader, _iter_chunks
+from .trust import (
+    artifact_digest,
+    attach_timestamp,
+    create_timestamp_anchor,
+    extract_timestamp,
+    verify_artifact,
+)
 from .types import Node, Provenance, SPIFDocument
 
 __all__ = [
@@ -108,8 +134,11 @@ __all__ = [
     "issue_delegation",
     "sign_receipt",
     "LinkReport",
+    "AnchorReport",
     "ChainReport",
     "verify_chain",
+    "ANCHOR_STATES",
+    "anchor_checkpoint_seal",
 ]
 
 PROFILE_NAME = "spif-agent-provenance-v1"
@@ -607,6 +636,116 @@ def sign_receipt(
 
 
 # ---------------------------------------------------------------------------
+# Checkpoint-seal anchoring (§7.8 / §7.11.6 Time)
+# ---------------------------------------------------------------------------
+
+def anchor_checkpoint_seal(
+    seal_artifact: bytes,
+    tsa_private_key: Ed25519PrivateKey,
+    *,
+    authority: str | None = None,
+    time_ms: int | None = None,
+) -> bytes:
+    """Attach a §7.8 TIMESTAMP anchor to a checkpoint_seal artifact:
+    the TSA countersigns the seal's ``artifact_digest`` (stable under
+    post-signature attachment, §7.7), and the anchor is embedded as
+    the document's TIMESTAMP chunk. Returns the anchored artifact
+    bytes. ``authority`` defaults to the self-describing form (the
+    base64 raw TSA public key, §6.13)."""
+    try:
+        doc = SPIFReader().decode(seal_artifact)
+        event = event_from_document(doc)
+    except Exception as exc:
+        raise ValueError(
+            "artifact is not a provenance event document"
+        ) from exc
+    if event.event_type != "checkpoint_seal":
+        raise ValueError(
+            "only a checkpoint_seal event can be anchored "
+            f"(got {event.event_type!r})"
+        )
+    anchor = create_timestamp_anchor(
+        seal_artifact, tsa_private_key,
+        authority=authority, time_ms=time_ms,
+    )
+    return attach_timestamp(seal_artifact, anchor)
+
+
+def _anchor_token_body(digest: str, time_ms: int) -> bytes:
+    """The §6.13 countersigned body: canonical CBOR of
+    {"artifact_digest": <hex>, "time_ms": <uint64>} — the same body
+    the trust layer signs and checks (spif.trust._timestamp_token_body)."""
+    return cbor_deterministic(
+        {"artifact_digest": digest, "time_ms": time_ms}
+    )
+
+
+def _timestamp_chunk_present(data: bytes) -> bool:
+    """Whether the artifact physically carries a TIMESTAMP chunk
+    (regardless of whether its payload parses) — the distinction
+    between `unanchored` (absent) and `anchor_invalid` (present but
+    malformed)."""
+    try:
+        for chunk_type, _payload in _iter_chunks(data, len(MAGIC) + 2):
+            if chunk_type == CHUNK_CHECKSUM:
+                break
+            if chunk_type == CHUNK_TIMESTAMP:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _assess_anchor(
+    data: bytes,
+    digest: str,
+    *,
+    tsa_pins: list[str] | None,
+    known_keys: dict[str, str] | None,
+) -> tuple[str, str | None, int | None]:
+    """(state, authority, time_ms) for one checkpoint_seal document's
+    §7.8 anchor, per §7.11.6's anchor reporting. ``digest`` is the
+    seal's artifact_digest — the digest the countersignature must
+    bind, so a token issued over any other digest fails verification
+    here exactly as in §7.8. Evidence only: the result never feeds a
+    link or chain status."""
+    if not _timestamp_chunk_present(data):
+        return "unanchored", None, None
+    anchor = extract_timestamp(data)
+    if anchor is None:
+        # Present but malformed or ambiguous (the strict extraction
+        # discipline of §7.8's reader fails closed): the recorded
+        # anchor is broken.
+        return "anchor_invalid", None, None
+    authority = anchor.authority if isinstance(
+        anchor.authority, str) else None
+    time_ms = anchor.time_ms if isinstance(anchor.time_ms, int) else None
+    if authority is None or time_ms is None or not isinstance(
+        anchor.token, (bytes, bytearray)
+    ):
+        return "anchor_invalid", authority, time_ms
+    material = _b64decode_or_none(authority)
+    if material is None or len(material) != 32:
+        # Not a self-describing authority (§6.13): the
+        # countersignature cannot be checked at all — §7.8's
+        # `unverified`, carried into the profile.
+        return "unverified", authority, time_ms
+    try:
+        Ed25519PublicKey.from_public_bytes(material).verify(
+            bytes(anchor.token), _anchor_token_body(digest, time_ms)
+        )
+    except Exception:
+        return "anchor_invalid", authority, time_ms
+    if tsa_pins is not None and not _set_matches(
+        authority, tsa_pins, known_keys
+    ):
+        # Cryptographically sound, but from a TSA this consumer has
+        # not pinned: reported distinctly, never as `anchored`.
+        return "unverified", authority, time_ms
+    return "anchored", authority, time_ms
+
+
+# ---------------------------------------------------------------------------
 # Verification (§7.11.6)
 # ---------------------------------------------------------------------------
 
@@ -628,12 +767,34 @@ class LinkReport:
     # change the link's status.
 
 
+#: §7.11.6 anchor states for a checkpoint_seal's §7.8 TIMESTAMP
+#: anchor. Evidence only: a state NEVER changes a link or chain
+#: status (see the module docstring).
+ANCHOR_STATES: tuple[str, ...] = (
+    "anchored", "unanchored", "anchor_invalid", "unverified",
+)
+
+
+@dataclass
+class AnchorReport:
+    """The §7.11.6 anchor report for one checkpoint_seal event: the
+    seal's §7.8 TIMESTAMP anchor state, with the TSA identity and
+    asserted time recorded as reported in the chunk."""
+
+    event_index: int          # chain index of the checkpoint_seal
+    state: str                # one of ANCHOR_STATES
+    authority: str | None = None   # the TSA authority, as reported
+    time_ms: int | None = None     # the TSA-asserted time, as reported
+
+
 @dataclass
 class ChainReport:
     """The §7.11.6 chain report: per-link statuses + one aggregate."""
 
     chain_status: str
     links: list[LinkReport] = field(default_factory=list)
+    anchors: list[AnchorReport] = field(default_factory=list)
+    # Per checkpoint_seal, in chain order (§7.11.6 anchor reporting).
     incomplete: bool = False  # no run_end: a finding, not a failure
     errors: list[str] = field(default_factory=list)
 
@@ -731,6 +892,7 @@ def verify_chain(
     entry_pins: Iterable[str] | None = None,
     known_keys: dict[str, str] | None = None,
     require_pq: bool | None = None,
+    tsa_pins: Iterable[str] | None = None,
     _disabled_checks: Iterable[str] = (),
 ) -> ChainReport:
     """Verify a §7.11 run record (a list of event artifact bytes, in
@@ -742,7 +904,11 @@ def verify_chain(
     the §7.10.2 signer pins, applied per document (a pin matching a
     document's signer lifts that document's binding cap). ``require_pq``
     is the §7.9.2 gate selection, passed through to the trust layer
-    (default: the PQ-required policy).
+    (default: the PQ-required policy). ``tsa_pins``, when supplied,
+    are the consumer's pinned TSA authorities for §7.11.6 anchor
+    reporting: a seal whose anchor's authority matches none of them
+    reports `unverified` instead of `anchored` (evidence only — anchor
+    states never affect any status).
 
     ``_disabled_checks`` is a test hook naming delegation checks to
     skip ("check1".."check4"); it exists so the conformance tamper
@@ -751,6 +917,7 @@ def verify_chain(
     disabled = set(_disabled_checks)
     pinning_set = list(pinning_set or ())
     entry_pins = list(entry_pins or ())
+    tsa_pin_list = None if tsa_pins is None else list(tsa_pins)
     errors: list[str] = []
     links: list[LinkReport] = []
 
@@ -786,6 +953,19 @@ def verify_chain(
         if parsed[i] is None:
             return "INVALID"
         return _link_status_from_doc(doc_status[i][0])
+
+    # --- Checkpoint-seal anchors (§7.11.6 Time: evidence only) ----------
+    anchors: list[AnchorReport] = []
+    for i, event in enumerate(parsed):
+        if event is not None and event.event_type == "checkpoint_seal":
+            state, authority, time_ms = _assess_anchor(
+                events[i], digests[i],
+                tsa_pins=tsa_pin_list, known_keys=known_keys,
+            )
+            anchors.append(AnchorReport(
+                event_index=i, state=state,
+                authority=authority, time_ms=time_ms,
+            ))
 
     # --- Chain continuity (§7.11.6) ------------------------------------
     chain_broken = False
@@ -1156,6 +1336,7 @@ def verify_chain(
     return ChainReport(
         chain_status=aggregate,
         links=links,
+        anchors=anchors,
         incomplete=incomplete,
         errors=errors,
     )
