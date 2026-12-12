@@ -1,5 +1,6 @@
 pub mod ffi;
 pub mod incremental_dag;
+pub mod provenance;
 pub mod reader;
 pub mod renderer;
 pub mod streaming;

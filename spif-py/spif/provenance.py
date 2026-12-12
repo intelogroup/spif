@@ -53,8 +53,11 @@ the implementation:
 - A foreign delegation link (delegate under a different org chain)
   whose delegate chain is named by no pin is UNVERIFIABLE; the
   delegation checks are still evaluated and recorded in the link's
-  reasons, but no domestic-side check outcome except a failure of
-  the certificate itself (check 1, INVALID) displaces that verdict.
+  reasons. The foreign override applies AFTER the link's components
+  are aggregated: any INVALID component — a check 2, 3, or 4
+  failure, or an INVALID certificate or receipt document — keeps
+  the link INVALID. Only a link whose components are all
+  non-INVALID is demoted to UNVERIFIABLE.
 """
 
 from __future__ import annotations
@@ -986,8 +989,10 @@ def verify_chain(
         status = _worst(*components) if components else "VALID"
         if foreign_unpinned and status != "INVALID":
             # §7.11.6: an unpinned foreign chain cannot be checked to
-            # a verdict — UNVERIFIABLE, not INVALID. A failure of the
-            # (domestic) certificate itself still reports INVALID.
+            # a verdict — UNVERIFIABLE, not INVALID. The override
+            # applies after the worst-of aggregation above, so any
+            # INVALID component (a check 2/3/4 failure, or an INVALID
+            # certificate or receipt document) keeps the link INVALID.
             status = "UNVERIFIABLE"
             reasons.append(
                 "foreign delegation chain is named by no consumer pin"

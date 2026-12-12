@@ -23,10 +23,18 @@ BLOCKED when the ML-DSA backend (pqcrypto) is unavailable. Cases
 39-46 (SPEC §7.11 agent provenance) carry ``adapter: provenance``
 and run through `spif.provenance.verify_chain`, asserting the
 profile-level fields (`chain_status`, per-link statuses and the
-underlying documents' trust fields). They declare
-``rust_agreement: "blocked"``: the Rust binary has no profile mode,
-so their Rust column is reported BLOCKED alongside the Python
-result — never passed, never silently dropped. To run
+underlying documents' trust fields). Their Rust column is a genuine
+agreement check against the Rust binary's profile mode
+(`trust_conformance verify-chain`, `spif_rust::provenance`): the
+binary evaluates the whole chain itself and the runner compares its
+`chain_status` + links with the manifest expectation, field for
+field — a Python PASS whose Rust verdict differs FAILs, and the
+Rust column is BLOCKED only when no Rust binary is available. The
+manifest entries still carry the historical ``rust_agreement:
+"blocked"`` marker from the kit version whose binary had no profile
+mode; the manifest fragment is hash-pinned by
+provenance-hashes.json and is not edited — this runner-side check
+is what supersedes the marker. To run
 another implementation for the remaining cases, replace
 `verify_with_spif_py` with an equivalent adapter that maps a case's
 artifact + inputs to the same report fields — the manifest is
@@ -120,11 +128,9 @@ def verify_with_provenance(case: dict) -> dict:
     build_provenance_vectors.py — the signer ids are per-build, so
     they cannot live in the manifest itself).
 
-    These cases have NO Rust column: the Rust trust_conformance
-    binary verifies single documents and has no §7.11 profile mode,
-    so each profile case carries ``rust_agreement: "blocked"`` in the
-    manifest and the result is surfaced as BLOCKED (never a pass) —
-    see evaluate_cases()."""
+    The Rust column for these cases is evaluated separately by
+    run_rust_profile_agreement_check() against the binary's
+    `verify-chain` profile mode — see evaluate_cases()."""
     from spif.pq_hybrid import pq_available
     from spif.provenance import verify_chain
 
@@ -244,6 +250,46 @@ def run_rust_agreement_check(case: dict) -> tuple[str, str | None]:
     return "PASS", None
 
 
+def run_rust_profile_agreement_check(case: dict) -> tuple[str, str | None]:
+    """Run one §7.11 profile case through the Rust binary's profile
+    mode (`trust_conformance verify-chain`) and compare its report
+    fields with the manifest expectation — the profile counterpart
+    of run_rust_agreement_check. Returns (status, reason) with
+    status PASS / FAIL / BLOCKED (BLOCKED only when no Rust binary
+    is available in this environment)."""
+    binary = rust_conformance_binary()
+    if binary is None:
+        return "BLOCKED", (
+            "rust-agreement check requires the Rust toolchain (cargo/"
+            "rustc) to build the spif-rust trust_conformance binary; "
+            "Rust is not available in this environment"
+        )
+    inputs = case.get("inputs", {})
+    cmd = [str(binary), "verify-chain"]
+    cmd += [str(HERE / p) for p in inputs["chain"]]
+    if "profile_pins" in inputs:
+        cmd += ["--profile-pins", str(HERE / inputs["profile_pins"])]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            return "FAIL", (
+                f"rust verify-chain exited {proc.returncode}: "
+                f"{proc.stderr.strip()}"
+            )
+        got = json.loads(proc.stdout)
+    except Exception as e:
+        return "FAIL", f"rust verify-chain raised: {e!r}"
+    expected = case["expected"]
+    mismatches = [
+        f"rust-agreement {k}: expected {expected[k]!r}, got {got.get(k)!r}"
+        for k in expected
+        if got.get(k) != expected[k]
+    ]
+    if mismatches:
+        return "FAIL", "; ".join(mismatches)
+    return "PASS", None
+
+
 def run_cross_implementation_case(case: dict) -> tuple[str, str | None]:
     """Case 02: cross-implementation parity, in both directions.
 
@@ -350,15 +396,33 @@ def evaluate_cases() -> list[dict]:
             if status != "PASS":
                 entry["result"] = status
                 entry["reason"] = reason
-        if case.get("rust_agreement") == "blocked":
-            # The case declares no Rust column (the §7.11 profile
-            # cases): surface that as an explicit BLOCKED on the Rust
-            # axis — recorded next to the Python-axis result, never
-            # merged into it, never silently absent.
-            entry["rust_agreement"] = "BLOCKED"
-            entry["rust_reason"] = case.get(
-                "rust_blocked_reason", "no Rust implementation"
-            )
+        if case.get("adapter") == "provenance":
+            # The §7.11 profile cases: the Rust axis is a genuine
+            # agreement check — the binary's verify-chain profile
+            # mode evaluates the whole chain and its verdict is
+            # compared with the manifest expectation, exactly like
+            # the RUST_AGREEMENT_IDS document cases (a Python PASS
+            # whose Rust verdict differs FAILs the case). The
+            # manifest's historical ``rust_agreement: "blocked"``
+            # marker is hash-pinned (provenance-hashes.json) and
+            # left in place; it now describes only the no-binary
+            # fallback, which is what gets surfaced when the check
+            # cannot run.
+            if entry["result"] == "PASS":
+                status, reason = run_rust_profile_agreement_check(case)
+                if status == "PASS":
+                    entry["rust_agreement"] = "PASS"
+                elif status == "FAIL":
+                    entry["result"] = "FAIL"
+                    entry["reason"] = reason
+                else:
+                    entry["rust_agreement"] = "BLOCKED"
+                    entry["rust_reason"] = reason
+            else:
+                entry["rust_agreement"] = "BLOCKED"
+                entry["rust_reason"] = case.get(
+                    "rust_blocked_reason", "no Rust implementation"
+                )
         results.append(entry)
     return results
 
@@ -370,6 +434,8 @@ def main() -> int:
         line = f"CASE {r['id']} {r['name']:<32} {r['result']}"
         if r["result"] != "PASS" and "reason" in r:
             line += f"  ({r['reason']})"
+        if r.get("rust_agreement") == "PASS":
+            line += "  [rust-agreement: PASS]"
         if r.get("rust_agreement") == "BLOCKED":
             line += f"  [rust-agreement: BLOCKED — {r['rust_reason']}]"
         print(line)
