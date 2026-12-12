@@ -244,7 +244,7 @@ fn encode_value(value: &Value, out: &mut Vec<u8>) {
 /// Iterate framed chunks from the start of `data`, tolerantly: stops at
 /// the first truncated header/payload. Returns (type, chunk_offset,
 /// payload) triples.
-fn scan_chunks(data: &[u8]) -> Vec<(u8, usize, &[u8])> {
+pub(crate) fn scan_chunks(data: &[u8]) -> Vec<(u8, usize, &[u8])> {
     let mut out = Vec::new();
     let mut pos = MAGIC.len() + 2;
     while pos + 5 <= data.len() {
