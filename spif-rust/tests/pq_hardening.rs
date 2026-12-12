@@ -55,10 +55,13 @@ fn default_rejects_forgery() {
 #[test]
 fn classical_optout_preserves_old_forgery_acceptance() {
     // The opt-out honestly preserves the classical behaviour —
-    // including the exposure it carries.
+    // including the exposure it carries. §7.10 (v1.5) caps the
+    // verdict: the forged ed25519 leg still verifies classically,
+    // but the trust status is UNBOUND, never VALID.
     let data = artifact("forged.spif");
     let report = verify_artifact(&data, &classical());
-    assert_eq!(report.trust_status, TRUST_VALID);
+    assert_eq!(report.trust_status, TRUST_UNBOUND);
+    assert_eq!(report.signature_status, "valid");
 }
 
 #[test]
@@ -73,10 +76,13 @@ fn default_makes_classical_only_entry_unverifiable() {
 
 #[test]
 fn default_accepts_genuine_hybrid_and_pq_only() {
+    // §7.10 (v1.5): the genuine PQ-only entry still earns VALID;
+    // the genuine hybrid is an unpinned unbound construction and is
+    // capped at UNBOUND (it was VALID at the Dec-4 landing).
     let genuine = artifact("genuine.spif");
     assert_eq!(
         verify_artifact(&genuine, &VerifyOptions::default()).trust_status,
-        TRUST_VALID
+        TRUST_UNBOUND
     );
     let pq_only = artifact("pq_only.spif");
     assert_eq!(
@@ -169,11 +175,12 @@ fn set_pin_genuine_single_superset_invalid() {
 #[test]
 fn set_pin_splice_rejected_under_victim_set() {
     let splice = artifact("splice.spif");
-    // Control: unpinned, the splice still verifies — the set pin,
-    // not a construction change, is what closes it.
+    // Control, updated for §7.10 (v1.5): unpinned, the splice still
+    // verifies cryptographically, but the construction change now
+    // caps it at UNBOUND; the set pin still rejects it outright.
     assert_eq!(
         verify_artifact(&splice, &VerifyOptions::default()).trust_status,
-        TRUST_VALID
+        TRUST_UNBOUND
     );
     let genuine = artifact("genuine.spif");
     let opts = VerifyOptions {

@@ -149,27 +149,36 @@ class TestCrossKeyMixing:
     def test_collusion_splice_verifies_as_one_signer_EXPOSURE(
         self, alice, bob
     ):
-        """EXPOSURE: an artifact signed with Alice's ed25519 key and
-        Bob's ML-DSA key, under a signer field splicing the two
-        public halves, verifies on EVERY surface — strict hybrid
-        verifier included. The §7.9.3 'one identity, two components'
-        property is a modelling statement: verification is purely
-        positional against the signer field, and nothing checks that
-        the two halves were ever generated as one keypair (nothing
-        in the format could). Whoever holds both private halves —
-        two colluding parties, or one party holding two unrelated
+        """EXPOSURE (round 2) — verdict updated for §7.10 (v1.5): an
+        artifact signed with Alice's ed25519 key and Bob's ML-DSA
+        key, under a signer field splicing the two public halves,
+        verified on EVERY surface — strict hybrid verifier included.
+        The §7.9.3 'one identity, two components' property is a
+        modelling statement: verification is purely positional
+        against the signer field, and nothing checks that the two
+        halves were ever generated as one keypair (nothing in the
+        format could). Whoever holds both private halves — two
+        colluding parties, or one party holding two unrelated
         keypairs — is indistinguishable from a genuine hybrid
-        signer."""
+        signer.
+
+        Post-§7.10: the composite still verifies CRYPTOGRAPHICALLY
+        (both legs 'verified', the bool reader surface still True —
+        it is a signature by that composite identity), but it no
+        longer earns indistinguishable VALID unpinned: the trust
+        status is capped at UNBOUND and the strict hybrid verifier
+        no longer blesses an unpinned unbound entry."""
         field = hybrid_signer_id(alice.ed_public_bytes, bob.ml_public_key)
         data = _sign_mixed(
             ORIGINAL_TEXT, alice.ed_private_key, bob.ml_secret_key, field
         )
-        assert verify_hybrid_signature(data) is True
+        assert verify_hybrid_signature(data) is False
         assert SPIFReader().verify_signature(data) is True
         assert SPIFReader(require_pq=True).verify_signature(data) is True
-        assert verify_artifact(data).trust_status == "VALID"
+        assert verify_artifact(data).trust_status == "UNBOUND"
         report = verify_artifact(data, require_pq=True)
-        assert report.trust_status == "VALID"
+        assert report.trust_status == "UNBOUND"
+        assert report.signature_status == "valid"
         assert report.legs_verified[0]["legs"] == {
             "ed25519": "verified", "ml-dsa-65": "verified",
         }
@@ -202,11 +211,18 @@ class TestCrossKeyMixing:
         )
         assert ed_pk == alice.ed_public_bytes
         assert ml_pk == mallory.ml_public_key
-        # ...and it verifies everywhere.
-        assert verify_hybrid_signature(data) is True
+        # ...and it verifies everywhere (round-2 verdict).
+        # Post-§7.10 (v1.5): the components still verify and the bool
+        # reader surface still reports cryptographic validity, but
+        # the trust status is capped at UNBOUND unpinned and the
+        # strict hybrid verifier no longer blesses it. Under the
+        # bound construction the same splice fails outright (see
+        # test_signer_binding.py).
+        assert verify_hybrid_signature(data) is False
         assert SPIFReader(require_pq=True).verify_signature(data) is True
         report = verify_artifact(data, require_pq=True)
-        assert report.trust_status == "VALID"
+        assert report.trust_status == "UNBOUND"
+        assert report.signature_status == "valid"
         assert report.legs_verified[0]["legs"] == {
             "ed25519": "verified", "ml-dsa-65": "verified",
         }
@@ -216,13 +232,15 @@ class TestCrossKeyMixing:
     ):
         """EXPOSURE (symmetry control): the reverse splice — Bob's
         ed25519 half with Alice's ML-DSA half — verifies identically.
-        The splice is not an accident of one keypair's bytes."""
+        The splice is not an accident of one keypair's bytes.
+        Post-§7.10: capped at UNBOUND like the forward splice, and
+        the strict hybrid verifier rejects it unpinned."""
         field = hybrid_signer_id(bob.ed_public_bytes, alice.ml_public_key)
         data = _sign_mixed(
             ORIGINAL_TEXT, bob.ed_private_key, alice.ml_secret_key, field
         )
-        assert verify_hybrid_signature(data) is True
-        assert verify_artifact(data, require_pq=True).trust_status == "VALID"
+        assert verify_hybrid_signature(data) is False
+        assert verify_artifact(data, require_pq=True).trust_status == "UNBOUND"
 
     def test_components_are_bound_to_the_signer_field_keys(
         self, alice, bob
@@ -247,8 +265,9 @@ class TestCrossKeyMixing:
         """Control: signer field names Alice; ed25519 component is
         Alice's (genuine), ML-DSA component is Bob's genuine
         signature. Under require_pq the ML leg fails against Alice's
-        named ML key — INVALID. Classical mode still calls it VALID
-        (the round-1 classical exposure, unchanged)."""
+        named ML key — INVALID. Classical mode checks only the
+        genuine ed25519 leg — post-§7.10 it reports UNBOUND (the
+        round-1 classical exposure, now capped rather than VALID)."""
         data = _sign_mixed(
             ORIGINAL_TEXT, alice.ed_private_key, bob.ml_secret_key,
             alice.signer_id,
@@ -259,7 +278,7 @@ class TestCrossKeyMixing:
             "ed25519": "verified", "ml-dsa-65": "failed",
         }
         assert verify_hybrid_signature(data) is False
-        assert verify_artifact(data, require_pq=False).trust_status == "VALID"
+        assert verify_artifact(data, require_pq=False).trust_status == "UNBOUND"
 
     def test_multisig_spliced_entry_counts_as_full_attestation_EXPOSURE(
         self, alice, mallory
@@ -271,7 +290,13 @@ class TestCrossKeyMixing:
         both report 'verified', and the artifact's aggregate trust
         verdict treats it as a full second attestation. A multisig
         containing ONLY the spliced entry is likewise VALID under
-        require_pq."""
+        require_pq.
+
+        Post-§7.10 (v1.5): the legs still report 'verified' and the
+        signature axis still reads 'valid' — the cryptography is
+        real — but the aggregate trust verdict is capped at UNBOUND
+        in both shapes, because every entry is an unpinned unbound
+        construction."""
         splice_field = hybrid_signer_id(
             alice.ed_public_bytes, mallory.ml_public_key
         )
@@ -309,14 +334,15 @@ class TestCrossKeyMixing:
         assert legs[alice.signer_id] == {
             "ed25519": "verified", "ml-dsa-65": "verified",
         }
-        assert report.trust_status == "VALID"
+        assert report.trust_status == "UNBOUND"
+        assert report.signature_status == "valid"
 
         entries_keys = [
             (spliced, (alice.ed_private_key, mallory.ml_secret_key)),
         ]
         only = build([spliced])
         report = verify_artifact(only, require_pq=True)
-        assert report.trust_status == "VALID"
+        assert report.trust_status == "UNBOUND"
         assert report.legs_verified[0]["legs"] == {
             "ed25519": "verified", "ml-dsa-65": "verified",
         }
@@ -348,13 +374,17 @@ def _load_parity(name):
 class TestParityVerdictTable:
     def test_genuine(self):
         data = _load_parity("genuine.spif")
-        assert verify_artifact(data).trust_status == "VALID"
-        assert verify_artifact(data, require_pq=True).trust_status == "VALID"
+        # §7.10: a genuine UNBOUND-construction artifact, unpinned,
+        # is capped at UNBOUND in both gate modes (was VALID).
+        assert verify_artifact(data).trust_status == "UNBOUND"
+        assert verify_artifact(data, require_pq=True).trust_status == "UNBOUND"
 
     def test_forged(self):
         data = _load_parity("forged.spif")
         assert verify_artifact(data, require_pq=True).trust_status == "INVALID"
-        assert verify_artifact(data, require_pq=False).trust_status == "VALID"
+        # Classical gate: the forged ed25519 leg verifies; §7.10 caps
+        # the unbound construction at UNBOUND (was VALID).
+        assert verify_artifact(data, require_pq=False).trust_status == "UNBOUND"
 
     def test_downgraded(self):
         data = _load_parity("downgraded.spif")
@@ -373,16 +403,19 @@ class TestParityVerdictTable:
 
     def test_splice(self):
         data = _load_parity("splice.spif")
-        # Unpinned, the round-2 cross-key splice verifies in BOTH
-        # gate modes — the exposure the signer pins close (the pinned
-        # verdicts are asserted in test_pq_hardening.py).
-        assert verify_artifact(data, require_pq=True).trust_status == "VALID"
-        assert verify_artifact(data, require_pq=False).trust_status == "VALID"
+        # Unpinned, the round-2 cross-key splice verifies
+        # cryptographically in BOTH gate modes — the exposure the
+        # signer pins close (the pinned verdicts are asserted in
+        # test_pq_hardening.py). Post-§7.10 the trust verdict is
+        # capped at UNBOUND in both modes (was VALID).
+        assert verify_artifact(data, require_pq=True).trust_status == "UNBOUND"
+        assert verify_artifact(data, require_pq=False).trust_status == "UNBOUND"
 
     def test_multisig(self):
         data = _load_parity("multisig.spif")
-        assert verify_artifact(data).trust_status == "VALID"
-        assert verify_artifact(data, require_pq=True).trust_status == "VALID"
+        # §7.10: genuine unbound entries, unpinned — capped UNBOUND.
+        assert verify_artifact(data).trust_status == "UNBOUND"
+        assert verify_artifact(data, require_pq=True).trust_status == "UNBOUND"
 
 
 # ---------------------------------------------------------------------------
@@ -622,8 +655,11 @@ class TestVerificationCost:
             signer=alice.signer_id, signature=bytes(garbage_sig),
         )
         # Sanity: the three classes are what they claim to be.
+        # (§7.10: the genuine unbound hybrid is capped at UNBOUND
+        # unpinned; the cost profile is unchanged — both components
+        # are still verified before the cap is applied.)
         assert verify_artifact(classical, require_pq=False).trust_status == "VALID"
-        assert verify_artifact(original, require_pq=True).trust_status == "VALID"
+        assert verify_artifact(original, require_pq=True).trust_status == "UNBOUND"
         assert verify_artifact(garbage, require_pq=True).trust_status == "INVALID"
 
         for data in (classical, original, garbage):  # warmup

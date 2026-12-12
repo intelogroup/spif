@@ -210,10 +210,18 @@ def pq_only(victim) -> bytes:
 
 class TestFix1Pinning:
     def test_splice_unpinned_still_verifies(self, splice):
-        """Control: without a pin the splice still verifies — the pin,
-        not a construction change, is what closes it."""
-        assert verify_hybrid_signature(splice) is True
-        assert verify_artifact(splice, require_pq=True).trust_status == "VALID"
+        """Control, updated for §7.10 (v1.5): without a pin the splice
+        still verifies CRYPTOGRAPHICALLY (both legs, bool reader
+        surface) — but the construction change now caps it: the
+        strict hybrid verifier no longer blesses an unpinned unbound
+        entry, and the trust status is UNBOUND, not VALID. (At the
+        Dec-4 landing the pin was the only closure; §7.10 is the
+        format-level fix this control now measures against.)"""
+        assert verify_hybrid_signature(splice) is False
+        assert SPIFReader().verify_signature(splice) is True
+        report = verify_artifact(splice, require_pq=True)
+        assert report.trust_status == "UNBOUND"
+        assert report.signature_status == "valid"
 
     def test_splice_rejected_under_victim_composite_pin_trust(
         self, splice, victim
@@ -339,18 +347,24 @@ class TestFix2DefaultPolicy:
 
     def test_forged_valid_under_classical_optout(self, forged):
         """The opt-out honestly preserves the old classical behaviour
-        — including the exposure it carries."""
-        assert verify_artifact(forged, require_pq=False).trust_status == "VALID"
+        — including the exposure it carries. §7.10 (v1.5) caps the
+        verdict: the forged ed25519 leg still verifies classically
+        (bool surface True), but the trust status is UNBOUND and the
+        assessment status is "unbound", never VALID."""
+        assert verify_artifact(forged, require_pq=False).trust_status == "UNBOUND"
         assert SPIFReader(require_pq=False).verify_signature(forged) is True
         sig = SPIFReader().decode(forged).signature
         assessment = assess_pq_entry(
             sig.algorithm, sig.signer, sig.signature, _body(forged),
             require_pq=False,
         )
-        assert assessment.status == "valid"
+        assert assessment.status == "unbound"
 
     def test_genuine_hybrid_valid_under_default(self, original):
-        assert verify_artifact(original).trust_status == "VALID"
+        """§7.10 (v1.5): a genuine unbound hybrid under the default
+        policy is capped at UNBOUND unpinned (was VALID at the Dec-4
+        landing); the bool reader surface is unchanged."""
+        assert verify_artifact(original).trust_status == "UNBOUND"
         assert SPIFReader().verify_signature(original) is True
 
     def test_classical_genuine_unverifiable_under_default(self, classical):
@@ -370,8 +384,13 @@ class TestFix2DefaultPolicy:
         assert verify_artifact(classical, require_pq=True).trust_status == "VALID"
 
     def test_genuine_hybrid_explicit_modes_unchanged(self, original):
-        assert verify_artifact(original, require_pq=True).trust_status == "VALID"
-        assert verify_artifact(original, require_pq=False).trust_status == "VALID"
+        """The explicit gate modes' CRYPTOGRAPHIC semantics are
+        unchanged by §7.10 — both components still verify under
+        require_pq, the ed25519 component under classical — but the
+        trust verdict for the unbound construction is capped at
+        UNBOUND in both (was VALID at the Dec-4 landing)."""
+        assert verify_artifact(original, require_pq=True).trust_status == "UNBOUND"
+        assert verify_artifact(original, require_pq=False).trust_status == "UNBOUND"
 
     def test_forged_explicit_require_pq_still_invalid(self, forged):
         assert verify_artifact(forged, require_pq=True).trust_status == "INVALID"

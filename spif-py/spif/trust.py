@@ -48,6 +48,7 @@ from .format import (
     cbor_deterministic,
 )
 from .pq_hybrid import (
+    BOUND_HYBRID_ALGORITHM,
     HYBRID_ALGORITHM,
     PQ_ONLY_ALGORITHM,
     assess_pq_entry,
@@ -70,6 +71,10 @@ TRUST_INVALID = "INVALID"
 TRUST_REVOKED = "REVOKED"
 TRUST_UNSIGNED = "UNSIGNED"
 TRUST_UNVERIFIABLE = "UNVERIFIABLE"
+#: SPEC §7.10: signatures cryptographically valid, but at least one
+#: entry uses the unbound hybrid construction and no consumer pin
+#: vouches for its key pairing.
+TRUST_UNBOUND = "UNBOUND"
 
 TS_VERIFIED = "verified"
 TS_UNVERIFIED = "unverified"
@@ -204,6 +209,11 @@ def statement_is_authoritative(
     if not isinstance(stmt.signer, str) or stmt.signer not in artifact_signer_ids:
         return False
     algorithm = (signer_algorithms or {}).get(stmt.signer, "ed25519")
+    if algorithm == BOUND_HYBRID_ALGORITHM:
+        # §7.10.2 statement scope: statements have no bound form — a
+        # bound signer's statement uses the unbound hybrid
+        # construction, so it is assessed as one.
+        algorithm = HYBRID_ALGORITHM
     if algorithm in (HYBRID_ALGORITHM, PQ_ONLY_ALGORITHM):
         return assess_pq_entry(
             algorithm,
@@ -212,6 +222,7 @@ def statement_is_authoritative(
             _statement_signing_bytes(stmt),
             require_pq=True,
             known_keys=known_keys,
+            binding_policy=False,
         ).status == "valid"
     key = _resolve_signer_key(stmt.signer, known_keys)
     if key is None:
@@ -446,7 +457,7 @@ class ReferenceResolution:
 @dataclass
 class VerificationReport:
     signature_status: str    # "valid" | "invalid" | "unsigned" | "unverifiable"
-    trust_status: str        # VALID | INVALID | REVOKED | UNSIGNED | UNVERIFIABLE
+    trust_status: str        # VALID | INVALID | REVOKED | UNSIGNED | UNVERIFIABLE | UNBOUND
     timestamp_status: str    # "verified" | "unverified" | "absent"
     artifact_digest: str
     content_id: str = ""
@@ -641,6 +652,7 @@ def verify_artifact(
         body = signing_body_of(data)
         any_invalid = False
         any_unverifiable = False
+        any_unbound = False
         verified = 0
         for sig in sigs:
             # The identity was pinned iff the consumer supplied key
@@ -670,8 +682,22 @@ def verify_artifact(
                 )
                 any_invalid = True
                 continue
-            if sig.algorithm in (HYBRID_ALGORITHM, PQ_ONLY_ALGORITHM):
-                # SPEC §7.9.2 gate-mode assessment (v1.4).
+            if sig.algorithm in (HYBRID_ALGORITHM, PQ_ONLY_ALGORITHM,
+                                 BOUND_HYBRID_ALGORITHM):
+                # SPEC §7.9.2 gate-mode assessment (v1.4); §7.10 for
+                # the bound construction and the unbound cap. The
+                # entry's pin for cap purposes is the singular pin, or
+                # — when a signer SET is pinned and this entry matches
+                # one of its members — that member (the set's exact
+                # equality is enforced after the loop, as before).
+                entry_pin = expected_signer
+                if entry_pin is None and expected_signers is not None:
+                    for pin in expected_signers:
+                        if signer_matches_pin(
+                            sig.algorithm, sig.signer, pin, known_keys
+                        ):
+                            entry_pin = pin
+                            break
                 assessment = assess_pq_entry(
                     sig.algorithm,
                     sig.signer,
@@ -679,7 +705,7 @@ def verify_artifact(
                     body,
                     require_pq=effective_require_pq,
                     known_keys=known_keys,
-                    expected_signer=expected_signer,
+                    expected_signer=entry_pin,
                 )
                 report.legs_verified.append({
                     "signer": sig.signer,
@@ -688,6 +714,10 @@ def verify_artifact(
                 })
                 if assessment.status == "valid":
                     verified += 1
+                elif assessment.status == "unbound":
+                    # Cryptographically valid; trust capped (§7.10).
+                    verified += 1
+                    any_unbound = True
                 elif assessment.status == "invalid":
                     any_invalid = True
                 else:
@@ -796,7 +826,10 @@ def verify_artifact(
             report.trust_status = TRUST_INVALID
         elif verified == len(sigs):
             report.signature_status = "valid"
-            report.trust_status = TRUST_VALID
+            # §7.10 aggregation: INVALID > UNVERIFIABLE > UNBOUND >
+            # VALID. signature_status stays the cryptographic axis —
+            # capped entries' signatures DID verify.
+            report.trust_status = TRUST_UNBOUND if any_unbound else TRUST_VALID
         else:
             report.signature_status = "unverifiable"
             report.trust_status = TRUST_UNVERIFIABLE
@@ -846,9 +879,15 @@ def verify_artifact(
                 report.revocations_applied.append(stmt)
         else:
             report.forged_revocations += 1
-    if report.revocations_applied and report.trust_status == TRUST_VALID:
+    if report.revocations_applied and report.trust_status in (
+        TRUST_VALID, TRUST_UNBOUND
+    ):
+        # A valid revocation retracts an unbound artifact exactly as
+        # a valid one (§7.10.2).
         report.trust_status = TRUST_REVOKED
-    if revocation_source_error is not None and report.trust_status == TRUST_VALID:
+    if revocation_source_error is not None and report.trust_status in (
+        TRUST_VALID, TRUST_UNBOUND
+    ):
         # Fail closed: an explicitly supplied revocation source could
         # not be loaded, so "no revocation applies" was never actually
         # established — the artifact is UNVERIFIABLE, not VALID

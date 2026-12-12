@@ -513,7 +513,9 @@ class SPIFKeyStore:
 
         for sig in sigs:
             signer = sig.signer
-            if sig.algorithm == "ed25519+ml-dsa-65":
+            if sig.algorithm in (
+                "ed25519+ml-dsa-65", "ed25519+ml-dsa-65-bound"
+            ):
                 self._verify_hybrid(sig, signer, body_to_sign)
                 continue
             # Key lookup
@@ -555,6 +557,8 @@ class SPIFKeyStore:
         the signer id is not a registered keystore id. Revocation is by
         signer id and revokes the whole hybrid identity (§7.9.3)."""
         from .pq_hybrid import (
+            BOUND_HYBRID_ALGORITHM,
+            bound_signing_transcript,
             hybrid_verify_message,
             parse_hybrid_signer,
             pq_available,
@@ -575,6 +579,12 @@ class SPIFKeyStore:
                 "the 'pq' extra to verify hybrid signatures"
             )
         ed_raw, ml_raw = keys
+        if sig.algorithm == BOUND_HYBRID_ALGORITHM:
+            # §7.10: bound entries verify over the binding transcript
+            # formed from the STORED key material — registration is
+            # the pairing attestation on this surface, so no cap.
+            body_to_sign = bound_signing_transcript(
+                ed_raw, ml_raw, body_to_sign)
         ok = hybrid_verify_message(ed_raw, ml_raw, body_to_sign, sig.signature)
         if not ok:
             raise SPIFSignatureError(

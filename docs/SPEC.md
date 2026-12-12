@@ -573,6 +573,7 @@ signature layer needs an upgrade path that does not require re-issuing every his
 | `"ed25519"`             | Classical only (existing v0.2 behavior)                          | 64 bytes            |
 | `"ml-dsa-65"`            | Post-quantum only — FIPS 204 (ML-DSA / CRYSTALS-Dilithium, level 3) | 3309 bytes          |
 | `"ed25519+ml-dsa-65"`    | **Hybrid**: concatenation of an ed25519 signature and an ML-DSA-65 signature over the same `signing_body` | 64 + 3309 bytes, ed25519 first |
+| `"ed25519+ml-dsa-65-bound"` | **Hybrid, signer-bound** (§7.10): both components sign a transcript committing to both public keys | 64 + 3309 bytes, ed25519 first |
 
 **Hybrid signing (recommended during the transition period).** A writer produces a hybrid
 signature by signing the same `signing_body` (§7.2) independently under both algorithms and
@@ -650,6 +651,7 @@ document's REVOCATION chunk and/or a caller-supplied revocation-list file — a 
    | `INVALID`      | A present signature fails verification, or the checksum fails  |
    | `UNSIGNED`     | No signature present                                           |
    | `UNVERIFIABLE` | A signature is present under an algorithm this reader cannot check |
+   | `UNBOUND`      | Signature cryptographically valid, but the entry uses the unbound hybrid construction (§7.10) and no consumer pin vouches for its key pairing |
 
    REVOKED MUST NOT be reported as VALID, and MUST NOT be collapsed into INVALID: the
    cryptography is sound; the signer has retracted the artifact.
@@ -870,6 +872,136 @@ document, and no wire-format change is involved.
   contains exactly that signer. When both pins are supplied, both
   are enforced. A pin failure is reported with reason
   `expected_signer_mismatch`.
+
+### 7.10 Signer Binding for Hybrid Entries (v1.5, normative)
+
+The hybrid construction of §7.9 signs both components over the bare signing
+body, and verification is positional against the signer field: nothing in an
+unbound entry's components commits to the *pairing* of the two public keys. A
+composite signer field assembled from one signer's ed25519 half and another
+signer's ML-DSA-65 half therefore verifies wherever the components do — the
+cross-key splice (SPIF-HYBRID-CROSSKEY-SPLICE-001). Consumer pins (§7.9.2)
+close the splice only for consumers who pin. This section defines the
+**bound** hybrid construction, in which each component signs a transcript
+that commits to both public keys, and the verdict rules for the legacy
+**unbound** construction. It is a non-breaking addendum: no wire-format
+version bump, no new chunks, and the signer encoding is unchanged.
+
+#### 7.10.1 The bound construction and its algorithm id
+
+- A bound hybrid entry carries algorithm `"ed25519+ml-dsa-65-bound"`. The
+  signer field is the §7.9.1 self-describing form, unchanged; the signature
+  is the same 3373-byte concatenation (ed25519 component first).
+- Each component signs the **binding transcript**, not the bare signing
+  body:
+
+```
+binding_transcript = "SPIF-HYBRID-BIND-1" || ed25519_public_key
+                     || ml_dsa_65_public_key || signing_body
+ed25519_component  = ed25519_sign(ed25519_private_key, binding_transcript)
+ml_dsa_component   = ml_dsa_65_sign(ml_dsa_secret_key, binding_transcript)
+signature          = ed25519_component || ml_dsa_component
+```
+
+- **Framing (pinned).** The domain separator is exactly the 18 ASCII bytes
+  `SPIF-HYBRID-BIND-1` — no length prefix, no terminator. It is followed by
+  the ed25519 public key (exactly 32 bytes) and the ML-DSA-65 public key
+  (exactly 1952 bytes), then the complete signing body. The framing is
+  unambiguous because both key fields have the fixed lengths registered for
+  this algorithm: a reader takes them at fixed offsets and the signing body
+  is the remainder. Any future change to a component's key length requires
+  a new separator version **and** a new algorithm id; implementations MUST
+  NOT reinterpret this transcript under different lengths.
+- The keys in the transcript are the **resolved** key material — the
+  material verification itself resolves for the entry (the §7.9.1
+  self-describing form, or the caller's `known_keys` provisioning). The
+  named-id form therefore binds identically to the self-describing form:
+  the same signer id provisioned with different material produces a
+  different transcript. A consequence, stricter than for unbound entries: a
+  bound entry cannot be verified **at all** without its resolved key
+  material — both components cover the transcript, so there is no component
+  left to check — and without the material the entry is UNVERIFIABLE.
+- Bound and unbound entries MAY coexist in one MULTISIG; each entry is
+  assessed under its own construction, and §7.10.2 aggregation applies.
+
+#### 7.10.2 Verdict rules
+
+**Bound entries** are assessed exactly as hybrid entries under the §7.9.2
+gate table, with both components verified against the binding transcript in
+place of the bare body. A bound entry earns VALID unpinned under every gate
+setting where its checked components verify (under the classical gate, the
+ed25519 component over the transcript). A wrong-length signature is
+malformed and INVALID under every gate setting, as in §7.9.2. No component
+produced for one key pairing verifies under any other pairing: re-stapling
+or lifting components across signer fields fails both legs.
+
+**Unbound entries** (`"ed25519+ml-dsa-65"`) keep their §7.9.2 component
+rules, with one addition — the **binding cap**:
+
+- When a consumer **pins** the entry's signer — `expected_signer` matching
+  the entry, or the entry's membership in an exactly-matching
+  `expected_signers` set — the entry is assessed exactly as before this
+  section: the pin already proves the pairing the consumer cares about.
+  Key provisioning (`known_keys`) is resolution, not pinning, and does not
+  lift the cap.
+- When **no pin** matches the entry and the entry's checked components
+  verify under the gate in force, the entry's status is **UNBOUND** — the
+  §7.7 trust-taxonomy status — under **every** gate setting (default
+  policy, require_pq, and classical alike). Its components did verify; what
+  is missing is the binding. A component failure is still INVALID, and an
+  entry whose components cannot be checked is still UNVERIFIABLE: the cap
+  is reached only on cryptographic success.
+- Under the PQ gates (the default policy and require_pq) an unbound entry
+  therefore never earns VALID unpinned; under the explicit classical gate
+  it remains acceptable indefinitely at the capped status — the §7.5
+  backward-compatibility contract, with the cap keeping the status honest.
+
+**Aggregation.** Document-level outcomes follow §7.9.2's aggregation with
+UNBOUND inserted: any INVALID entry makes the document INVALID; otherwise
+any UNVERIFIABLE entry makes it UNVERIFIABLE; otherwise any UNBOUND entry
+makes it UNBOUND; otherwise VALID. `signature_status` remains the
+cryptographic axis: an unbound entry's signature is cryptographically
+valid, so a document whose entries all verify but include capped entries
+reports `signature_status` "valid" with `trust_status` UNBOUND — the same
+separation §7.7 already draws for REVOKED. A valid revocation (§7.7)
+applies to an unbound artifact exactly as to a valid one: `trust_status`
+is REVOKED when a valid revocation applies and the status would otherwise
+be VALID or UNBOUND; consumers that explicitly accept UNBOUND MUST consult
+the report's applied-revocations list as well. The revocation-source
+fail-closed rule is unchanged and takes precedence: when an explicitly
+supplied revocation source cannot be loaded, the status is UNVERIFIABLE,
+never VALID or UNBOUND.
+
+**Statement scope.** The binding is defined for document signature entries
+only. Revocation statements (§7.7, §7.9.4) have no bound construction in
+this version: a hybrid signer's statement keeps the unbound construction,
+and statement authority is assessed as a cryptographic check of the
+signer's attestation, without the cap and without this section's gate
+rule — a statement's signer set is matched exactly (§7.9.4), and a spliced
+statement is authoritative only against artifacts whose signer set
+contains the spliced identity. Rotation records (§7.9.3) are likewise
+unchanged: the rotation payload already commits to both full signer ids.
+
+**Surface notes.**
+
+- Status surfaces (the §7.7 trust report, the CLI's verdicts) express
+  UNBOUND. Bool/raise surfaces (`SPIFReader.verify_signature`) report
+  cryptographic validity under the gate in force: an unbound entry whose
+  checked components verify is verified there, and a bound entry is
+  verified over its transcript. Consumers who need the cap MUST use a
+  status surface. (Existing pinned consumers that compose the bool surface
+  with their own exact signer-id check — the pattern the §7.9.2 pinning
+  contract was written for — are unaffected: the cap changes no verdict
+  they can observe.)
+- The keystore verifier is a provisioned, strict surface: entries are
+  verified against stored key material (both components, as today), bound
+  entries over the transcript. Registration is the pairing attestation
+  there, so no cap applies.
+- Readers that predate this section meet the bound algorithm id as an
+  unknown algorithm: UNVERIFIABLE — invisible, not invalid (the §7.9.2
+  PQ-only pattern). The §7.5 classical-reader partial-verification property
+  is therefore lost for bound artifacts; that is the accepted price of the
+  discriminator.
 
 ---
 
@@ -1195,6 +1327,26 @@ The PAYLOAD CBOR array contains one map:
 - No chunk types, fields, or semantics change; old readers reject `0x03`
   documents with a version error rather than misreading them
 - Migration plan: `docs/CBOR-DETERMINISTIC-MIGRATION.md`
+
+**v1.5** (normative addendum, see §7.10):
+- Signer binding for hybrid entries: new algorithm id
+  `"ed25519+ml-dsa-65-bound"`; both components sign the domain-separated
+  transcript `"SPIF-HYBRID-BIND-1"` || ed25519 public key || ML-DSA-65
+  public key || signing body, committing each component to the resolved
+  key pairing — components re-stapled or lifted across signer fields fail
+  both legs (SPIF-HYBRID-CROSSKEY-SPLICE-001)
+- New trust status UNBOUND (§7.7): an unbound-construction hybrid entry
+  whose components verify earns UNBOUND, not VALID, when no consumer pin
+  matches it — under every gate setting. Pinned verification of unbound
+  entries is unchanged; under the PQ gates an unbound entry never earns
+  VALID unpinned, and under the explicit classical gate it remains
+  acceptable indefinitely at the capped status
+- Revocation statements and rotation records are unchanged (documents-only
+  scope); bool/raise reader surfaces keep reporting cryptographic
+  validity — the cap lives on status surfaces
+- Conformance kit grows to 38 cases (bound-construction cases 35–38)
+- No wire-format version bump; bound artifacts are UNVERIFIABLE (not
+  INVALID) to pre-v1.5 readers
 
 **v1.4** (normative addendum, see §7.9):
 - Hybrid post-quantum signing (`"ed25519+ml-dsa-65"`, §7.5) is now normative and

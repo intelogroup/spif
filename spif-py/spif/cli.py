@@ -406,8 +406,11 @@ def verify(
 
     With --trust or any v1.3 trust input (--revocations, --tsa-key,
     --bundle, --known-key), prints the full trust report instead:
-    status VALID/REVOKED/INVALID/UNSIGNED/UNVERIFIABLE, forged
+    status VALID/REVOKED/INVALID/UNSIGNED/UNVERIFIABLE/UNBOUND, forged
     revocations, timestamp state, and cross-document resolution.
+    UNBOUND (v1.5, SPEC §7.10): the signature verifies, but the entry
+    uses the unbound hybrid construction and no --expect-signer pin
+    vouches for its key pairing.
     --require-pq (v1.4) selects the require_pq gate mode for hybrid
     (ed25519+ml-dsa-65) and PQ-only entries and implies --trust.
     --expect-signer pins the expected signer set (repeatable; the
@@ -471,7 +474,8 @@ def verify(
         # genuine multisig envelope is VALID, a forged entry INVALID —
         # never UNSIGNED (SPIF-CLI-MULTISIG-DIVERGENCE-001).
         pq_present = any(
-            s.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65") for s in sigs)
+            s.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65",
+                            "ed25519+ml-dsa-65-bound") for s in sigs)
         if pubkey is None and not pq_present:
             try:
                 SPIFReader().verify_signature(data)
@@ -499,7 +503,8 @@ def verify(
         body = signing_body_of(data)
         outcomes: list[str] = []
         for sig in sigs:
-            if sig.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65"):
+            if sig.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65",
+                                 "ed25519+ml-dsa-65-bound"):
                 assessment = assess_pq_entry(
                     sig.algorithm, sig.signer, sig.signature, body,
                     require_pq=gate is not False,
@@ -526,10 +531,19 @@ def verify(
         if any(o == "invalid" for o in outcomes):
             typer.echo(f"INVALID  signature verification failed for {path}", err=True)
             raise typer.Exit(1)
-        typer.echo(f"UNVERIFIABLE  signature cannot be verified for {path}", err=True)
+        if any(o == "unverifiable" for o in outcomes):
+            typer.echo(f"UNVERIFIABLE  signature cannot be verified for {path}", err=True)
+            raise typer.Exit(1)
+        # §7.10: every entry verified cryptographically, but at least
+        # one is an unpinned unbound-construction entry.
+        typer.echo(
+            f"UNBOUND  signature verifies but uses the unbound hybrid "
+            f"construction with no signer pin for {path}", err=True)
         raise typer.Exit(1)
 
-    if doc.signature.algorithm in ("ed25519+ml-dsa-65", "ml-dsa-65"):
+    if doc.signature.algorithm in (
+        "ed25519+ml-dsa-65", "ml-dsa-65", "ed25519+ml-dsa-65-bound"
+    ):
         # v1.4 (SPEC §7.9.2): PQ-bearing entries are assessed through
         # the gate machinery — under the PQ-required default (or
         # --require-pq); --classical selects the classical gate. The
@@ -550,6 +564,10 @@ def verify(
             return
         if assessment.status == "invalid":
             typer.echo(f"INVALID  signature verification failed for {path}", err=True)
+            raise typer.Exit(1)
+        if assessment.status == "unbound":
+            typer.echo(
+                f"UNBOUND  {assessment.detail} for {path}", err=True)
             raise typer.Exit(1)
         typer.echo(f"UNVERIFIABLE  {assessment.detail} for {path}", err=True)
         raise typer.Exit(1)

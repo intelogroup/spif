@@ -144,9 +144,12 @@ def rust_conformance_binary() -> Path | None:
 # per-version canonical cases: both implementations must return the
 # same verdict on each side of the version line (key order, float
 # width, bignum minimality, and the legacy-vs-bytewise integer-key
-# order pair).
+# order pair). 37/38 are the §7.10 classical-gate cases (bound
+# construction VALID; unbound construction capped UNBOUND): both
+# implementations must produce the capped taxonomy identically.
 RUST_AGREEMENT_IDS = {"01", "06", "17", "18", "19", "20", "21", "24",
-                      "26", "27", "28", "29", "30", "31", "32", "33", "34"}
+                      "26", "27", "28", "29", "30", "31", "32", "33", "34",
+                      "37", "38"}
 
 
 def run_rust_agreement_check(case: dict) -> tuple[str, str | None]:

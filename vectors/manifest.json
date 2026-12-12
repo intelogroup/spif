@@ -178,66 +178,6 @@
       }
     },
     {
-      "id": "12",
-      "name": "hybrid_valid",
-      "description": "Hybrid ed25519+ml-dsa-65 signed artifact (SPEC 7.9). Strict hybrid verification (require_pq gate mode): both components valid -> VALID. Executed by the pq_hybrid adapter (spif.trust, require_pq).",
-      "artifact": "artifacts/12_hybrid_valid.spif",
-      "adapter": "pq_hybrid",
-      "inputs": {},
-      "expected": {
-        "trust_status": "VALID",
-        "signature_status": "valid",
-        "timestamp_status": "absent",
-        "forged_revocations": 0,
-        "references": []
-      }
-    },
-    {
-      "id": "13",
-      "name": "hybrid_tampered_ml_dsa",
-      "description": "ML-DSA-65 component byte flipped, checksum repaired. Hybrid verification requires BOTH components -> INVALID.",
-      "artifact": "artifacts/13_hybrid_tampered_ml_dsa.spif",
-      "adapter": "pq_hybrid",
-      "inputs": {},
-      "expected": {
-        "trust_status": "INVALID",
-        "signature_status": "invalid",
-        "timestamp_status": "absent",
-        "forged_revocations": 0,
-        "references": []
-      }
-    },
-    {
-      "id": "14",
-      "name": "hybrid_tampered_ed25519",
-      "description": "ed25519 component byte flipped, checksum repaired. Hybrid verification requires BOTH components -> INVALID.",
-      "artifact": "artifacts/14_hybrid_tampered_ed25519.spif",
-      "adapter": "pq_hybrid",
-      "inputs": {},
-      "expected": {
-        "trust_status": "INVALID",
-        "signature_status": "invalid",
-        "timestamp_status": "absent",
-        "forged_revocations": 0,
-        "references": []
-      }
-    },
-    {
-      "id": "15",
-      "name": "hybrid_ed25519_only_relabelled",
-      "description": "ed25519-only signature with the algorithm field relabelled to ed25519+ml-dsa-65 (64-byte signature, no ML-DSA component). The hybrid verifier must reject it -> INVALID.",
-      "artifact": "artifacts/15_hybrid_ed25519_only_relabelled.spif",
-      "adapter": "pq_hybrid",
-      "inputs": {},
-      "expected": {
-        "trust_status": "INVALID",
-        "signature_status": "invalid",
-        "timestamp_status": "absent",
-        "forged_revocations": 0,
-        "references": []
-      }
-    },
-    {
       "id": "16",
       "name": "neg_duplicate_signer_key",
       "description": "SIGNATURE map carries the `signer` key twice (attacker first, victim last). A last-wins decoder attributes the document to the victim; a first-wins decoder to the attacker. Ambiguous in any document: must not verify VALID.",
@@ -497,6 +437,124 @@
       "description": "The case-32 map in bytewise order ({24, -1}) at wire 0x03: the order the IETF deterministic rule prescribes \u2014 must verify VALID.",
       "expected": {
         "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "12",
+      "name": "hybrid_valid",
+      "description": "Hybrid ed25519+ml-dsa-65 signed artifact (SPEC 7.9). Strict hybrid verification (require_pq gate mode): both components valid. Since SPEC 7.10 (v1.5) the unpinned unbound construction is capped: trust UNBOUND, signature valid (was VALID before v1.5). Executed by the pq_hybrid adapter (spif.trust, require_pq).",
+      "artifact": "artifacts/12_hybrid_valid.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "UNBOUND",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "13",
+      "name": "hybrid_tampered_ml_dsa",
+      "description": "ML-DSA-65 component byte flipped, checksum repaired. Hybrid verification requires BOTH components -> INVALID.",
+      "artifact": "artifacts/13_hybrid_tampered_ml_dsa.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "14",
+      "name": "hybrid_tampered_ed25519",
+      "description": "ed25519 component byte flipped, checksum repaired. Hybrid verification requires BOTH components -> INVALID.",
+      "artifact": "artifacts/14_hybrid_tampered_ed25519.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "15",
+      "name": "hybrid_ed25519_only_relabelled",
+      "description": "ed25519-only signature with the algorithm field relabelled to ed25519+ml-dsa-65 (64-byte signature, no ML-DSA component). The hybrid verifier must reject it -> INVALID.",
+      "artifact": "artifacts/15_hybrid_ed25519_only_relabelled.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "35",
+      "name": "bound_valid",
+      "description": "Signer-bound hybrid ed25519+ml-dsa-65-bound artifact (SPEC 7.10): both components sign the binding transcript committing to both public keys. Strict verification (require_pq gate mode) -> VALID unpinned. Executed by the pq_hybrid adapter.",
+      "artifact": "artifacts/35_bound_valid.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "36",
+      "name": "bound_splice",
+      "description": "Bound artifact whose signer field's ML-DSA-65 half was swapped for another keypair's (components unchanged): the transcript names the original pairing, so both legs fail -> INVALID (SPEC 7.10). Executed by the pq_hybrid adapter.",
+      "artifact": "artifacts/36_bound_splice.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "37",
+      "name": "bound_valid_classical",
+      "description": "Case 35's bound artifact under the CLASSICAL gate (default adapter): the ed25519 component over the binding transcript carries it -> VALID (SPEC 7.10).",
+      "artifact": "artifacts/37_bound_valid_classical.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "38",
+      "name": "unbound_capped_classical",
+      "description": "Case 12's genuine unbound hybrid artifact under the CLASSICAL gate (default adapter): components verify, but the unbound construction is capped at UNBOUND unpinned (SPEC 7.10); signature valid.",
+      "artifact": "artifacts/38_unbound_capped_classical.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "UNBOUND",
         "signature_status": "valid",
         "timestamp_status": "absent",
         "forged_revocations": 0,

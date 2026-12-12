@@ -57,12 +57,16 @@ fn backend_is_available_in_default_build() {
 
 #[test]
 fn case12_hybrid_valid_both_modes() {
+    // §7.10 (v1.5): the case-12 artifact is a genuine UNBOUND
+    // hybrid, unpinned — capped at UNBOUND in both modes (the
+    // manifest's case-12 expectation flipped with it). The
+    // signature axis still reports the cryptographic verdict.
     let data = vector("artifacts/12_hybrid_valid.spif");
     let strict = verify_artifact(&data, &require_pq());
-    assert_eq!(strict.trust_status, TRUST_VALID, "errors: {:?}", strict.errors);
+    assert_eq!(strict.trust_status, TRUST_UNBOUND, "errors: {:?}", strict.errors);
     assert_eq!(strict.signature_status, "valid");
     let classical = verify_artifact(&data, &classical());
-    assert_eq!(classical.trust_status, TRUST_VALID);
+    assert_eq!(classical.trust_status, TRUST_UNBOUND);
 }
 
 // --- Conformance case 13: ML-DSA component tampered --------------------------
@@ -73,10 +77,11 @@ fn case13_tampered_ml_dsa_component() {
     // require_pq sees the tampered component: INVALID.
     let strict = verify_artifact(&data, &require_pq());
     assert_eq!(strict.trust_status, TRUST_INVALID);
-    // The classical gate verifies the ed25519 component alone: VALID.
-    // That asymmetry is the point of the gate modes (SPEC §7.9.2).
+    // The classical gate verifies the ed25519 component alone. That
+    // asymmetry is the point of the gate modes (SPEC §7.9.2);
+    // §7.10 caps the classical trust verdict at UNBOUND.
     let classical = verify_artifact(&data, &classical());
-    assert_eq!(classical.trust_status, TRUST_VALID);
+    assert_eq!(classical.trust_status, TRUST_UNBOUND);
 }
 
 // --- Conformance case 14: ed25519 component tampered -------------------------
@@ -126,7 +131,10 @@ fn hybrid_revocation_applies_and_forgery_is_counted() {
     let mut opts = require_pq();
     opts.revocation_file = Some(fixture("hybrid_revocations_forged.json"));
     let report = verify_artifact(&data, &opts);
-    assert_eq!(report.trust_status, TRUST_VALID);
+    // §7.10: no revocation applies, and the artifact itself is an
+    // unpinned unbound construction — UNBOUND (was VALID); the
+    // forgery count is unchanged.
+    assert_eq!(report.trust_status, TRUST_UNBOUND);
     assert_eq!(report.forged_revocations, 1);
     assert!(report.revocations_applied.is_empty());
 }

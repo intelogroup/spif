@@ -9,14 +9,17 @@
 //! returns the SAME trust_status for every artifact in both gate
 //! modes.
 //!
-//! Expected table (Python-observed):
-//!   genuine     classical VALID        require_pq VALID
-//!   forged      classical VALID        require_pq INVALID
+//! Expected table (Python-observed; §7.10 update, v1.5 — genuine
+//! unbound-construction artifacts and the splice are capped at
+//! UNBOUND unpinned in both modes; the Python parity class asserts
+//! the same verdicts over the same bytes):
+//!   genuine     classical UNBOUND      require_pq UNBOUND
+//!   forged      classical UNBOUND      require_pq INVALID
 //!   downgraded  classical VALID        require_pq VALID
 //!   swapped     classical INVALID      require_pq INVALID
 //!   pq_only     classical UNVERIFIABLE require_pq VALID
-//!   splice      classical VALID        require_pq VALID   (unpinned)
-//!   multisig    classical VALID        require_pq VALID
+//!   splice      classical UNBOUND      require_pq UNBOUND (unpinned)
+//!   multisig    classical UNBOUND      require_pq UNBOUND
 
 use spif_rust::reader::SPIFReader;
 use spif_rust::trust::*;
@@ -58,19 +61,21 @@ fn verdicts(name: &str) -> (String, String) {
 
 #[test]
 fn parity_genuine_hybrid_valid_both_modes() {
+    // §7.10: genuine but unbound and unpinned — capped UNBOUND.
     assert_eq!(
         verdicts("genuine.spif"),
-        (TRUST_VALID.to_string(), TRUST_VALID.to_string())
+        (TRUST_UNBOUND.to_string(), TRUST_UNBOUND.to_string())
     );
 }
 
 #[test]
 fn parity_forged_hybrid_holds_under_require_pq() {
     // Round 1 Leg 1/2: the transplant forgery is INVALID under
-    // require_pq and (the classical exposure) VALID classically.
+    // require_pq and (the classical exposure) verifies classically —
+    // §7.10 caps that classical verdict at UNBOUND.
     assert_eq!(
         verdicts("forged.spif"),
-        (TRUST_VALID.to_string(), TRUST_INVALID.to_string())
+        (TRUST_UNBOUND.to_string(), TRUST_INVALID.to_string())
     );
 }
 
@@ -110,20 +115,22 @@ fn parity_pq_only_artifact() {
 
 #[test]
 fn parity_splice_unpinned_valid_both_modes() {
-    // Round 2 Leg A: unpinned, the cross-key splice verifies in both
-    // gate modes — the exposure the signer pins close (the pinned
-    // verdicts are asserted in pq_hardening.rs).
+    // Round 2 Leg A: unpinned, the cross-key splice verifies
+    // cryptographically in both gate modes — the exposure the signer
+    // pins close (the pinned verdicts are asserted in
+    // pq_hardening.rs). §7.10 caps the trust verdict at UNBOUND.
     assert_eq!(
         verdicts("splice.spif"),
-        (TRUST_VALID.to_string(), TRUST_VALID.to_string())
+        (TRUST_UNBOUND.to_string(), TRUST_UNBOUND.to_string())
     );
 }
 
 #[test]
 fn parity_multisig_valid_both_modes() {
+    // §7.10: genuine unbound entries, unpinned — capped UNBOUND.
     assert_eq!(
         verdicts("multisig.spif"),
-        (TRUST_VALID.to_string(), TRUST_VALID.to_string())
+        (TRUST_UNBOUND.to_string(), TRUST_UNBOUND.to_string())
     );
 }
 

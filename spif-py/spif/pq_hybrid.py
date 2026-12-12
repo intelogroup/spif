@@ -63,6 +63,8 @@ from .writer import SPIFWriter
 __all__ = [
     "HYBRID_ALGORITHM",
     "PQ_ONLY_ALGORITHM",
+    "BOUND_HYBRID_ALGORITHM",
+    "BINDING_TRANSCRIPT_PREFIX",
     "ED25519_SIG_LEN",
     "ML_DSA_65_SIG_LEN",
     "ML_DSA_65_PUBLIC_KEY_LEN",
@@ -84,6 +86,8 @@ __all__ = [
     "generate_hybrid_keypair",
     "sign_document_hybrid",
     "sign_document_pq_only",
+    "bound_signing_transcript",
+    "sign_document_hybrid_bound",
     "signer_matches_pin",
     "PQAssessment",
     "assess_pq_entry",
@@ -98,6 +102,15 @@ __all__ = [
 #: Registered algorithm ids (SPEC §7.5).
 HYBRID_ALGORITHM = "ed25519+ml-dsa-65"
 PQ_ONLY_ALGORITHM = "ml-dsa-65"
+#: Signer-bound hybrid (SPEC §7.10): both components sign the binding
+#: transcript, committing them to the resolved key pairing.
+BOUND_HYBRID_ALGORITHM = "ed25519+ml-dsa-65-bound"
+
+#: Domain separator of the §7.10 binding transcript — exactly these 18
+#: ASCII bytes, no length prefix, no terminator (framing pinned in
+#: §7.10.1; a key-length change requires a new separator AND a new
+#: algorithm id).
+BINDING_TRANSCRIPT_PREFIX = b"SPIF-HYBRID-BIND-1"
 
 #: FIPS 204 ML-DSA-65 sizes (also asserted against the backend when it
 #: is loaded, so a wrong-parameter-set library fails loudly).
@@ -236,7 +249,7 @@ def resolve_signer_keys(
         raw = _b64decode_or_none(text)
         if raw is None:
             continue
-        if algorithm == HYBRID_ALGORITHM:
+        if algorithm in (HYBRID_ALGORITHM, BOUND_HYBRID_ALGORITHM):
             if len(raw) == HYBRID_PUBLIC_KEY_LEN:
                 return raw[:_ED25519_PK_LEN], raw[_ED25519_PK_LEN:]
             if len(raw) == _ED25519_PK_LEN:
@@ -250,6 +263,25 @@ def resolve_signer_keys(
 # ---------------------------------------------------------------------------
 # Hybrid message signing primitives (documents and statements alike)
 # ---------------------------------------------------------------------------
+
+def bound_signing_transcript(
+    ed_public_bytes: bytes,
+    ml_public_bytes: bytes,
+    signing_body: bytes,
+) -> bytes:
+    """The §7.10 binding transcript: the domain separator, then the
+    resolved ed25519 public key (32 bytes), the resolved ML-DSA-65
+    public key (1952 bytes), and the complete signing body. Fixed
+    component lengths make the framing unambiguous (§7.10.1)."""
+    if len(ed_public_bytes) != _ED25519_PK_LEN:
+        raise ValueError("ed_public_bytes must be 32 bytes (ed25519)")
+    if len(ml_public_bytes) != ML_DSA_65_PUBLIC_KEY_LEN:
+        raise ValueError("ml_public_bytes must be 1952 bytes (ML-DSA-65)")
+    return (
+        BINDING_TRANSCRIPT_PREFIX + ed_public_bytes + ml_public_bytes
+        + signing_body
+    )
+
 
 def hybrid_sign_message(
     ed25519_private_key: Ed25519PrivateKey,
@@ -406,6 +438,73 @@ def sign_document_hybrid(
     return writer.encode(doc)
 
 
+def sign_document_hybrid_bound(
+    doc: SPIFDocument,
+    ed25519_private_key: Ed25519PrivateKey,
+    ml_dsa_secret_key: bytes,
+    ml_dsa_public_key: bytes,
+    signer_id: str | None = None,
+) -> bytes:
+    """
+    Sign ``doc`` with the signer-bound hybrid algorithm
+    ``ed25519+ml-dsa-65-bound`` (SPEC §7.10) and return the encoded
+    artifact bytes.
+
+    Identical in shape to :func:`sign_document_hybrid` — same signer
+    encoding, same 3373-byte concatenated signature — except both
+    components sign the **binding transcript** (domain separator ‖
+    ed25519 public key ‖ ML-DSA-65 public key ‖ signing body) instead
+    of the bare signing body, so neither component can be re-stapled
+    or lifted under any other signer field.
+    """
+    if len(ml_dsa_public_key) != ML_DSA_65_PUBLIC_KEY_LEN:
+        raise ValueError("ml_dsa_public_key must be 1952 bytes (ML-DSA-65)")
+    if len(ml_dsa_secret_key) != ML_DSA_65_SECRET_KEY_LEN:
+        raise ValueError("ml_dsa_secret_key must be 4032 bytes (ML-DSA-65)")
+
+    ed_public_bytes = ed25519_private_key.public_key().public_bytes(
+        Encoding.Raw, PublicFormat.Raw
+    )
+    if signer_id is None:
+        signer_id = hybrid_signer_id(ed_public_bytes, ml_dsa_public_key)
+
+    writer = SPIFWriter()
+    doc.signature = Signature(
+        algorithm=BOUND_HYBRID_ALGORITHM,
+        signer=signer_id,
+        signature=b"\x00" * HYBRID_SIG_LEN,
+    )
+    dummy = writer.encode(doc)
+
+    offset = len(MAGIC) + 2
+    sig_offset = None
+    while offset < len(dummy):
+        chunk_type, length = struct.unpack_from(">BI", dummy, offset)
+        if chunk_type == CHUNK_SIGNATURE:
+            sig_offset = offset
+            break
+        if chunk_type == 0xFF:
+            break
+        offset += 5 + length
+    if sig_offset is None:
+        raise RuntimeError("could not locate SIGNATURE chunk in encoded document")
+
+    transcript = bound_signing_transcript(
+        ed_public_bytes, ml_dsa_public_key, dummy[:sig_offset]
+    )
+    combined = hybrid_sign_message(
+        ed25519_private_key, ml_dsa_secret_key, transcript
+    )
+    assert len(combined) == HYBRID_SIG_LEN
+
+    doc.signature = Signature(
+        algorithm=BOUND_HYBRID_ALGORITHM,
+        signer=signer_id,
+        signature=combined,
+    )
+    return writer.encode(doc)
+
+
 def sign_document_pq_only(
     doc: SPIFDocument,
     ml_dsa_secret_key: bytes,
@@ -478,7 +577,8 @@ def _pin_material(
 ) -> tuple[bytes | None, bytes | None] | None:
     """The (ed25519_pk, ml_dsa_pk) key material a signer id resolves
     to, for pin comparison; None when nothing usable resolves."""
-    if algorithm in (HYBRID_ALGORITHM, PQ_ONLY_ALGORITHM):
+    if algorithm in (HYBRID_ALGORITHM, PQ_ONLY_ALGORITHM,
+                     BOUND_HYBRID_ALGORITHM):
         return resolve_signer_keys(algorithm, signer, known_keys)
     if algorithm == "ed25519":
         candidates: list[str] = []
@@ -523,9 +623,13 @@ def signer_matches_pin(
 
 @dataclass
 class PQAssessment:
-    """Tri-state outcome of assessing one PQ-bearing signature entry."""
+    """Outcome of assessing one PQ-bearing signature entry."""
 
-    status: str       # "valid" | "invalid" | "unverifiable"
+    status: str       # "valid" | "invalid" | "unverifiable" | "unbound"
+    # "unbound" (§7.10): the entry's checked components verified, but
+    # the entry uses the unbound hybrid construction and no signer pin
+    # vouches for its key pairing — cryptographically valid, trust
+    # capped. Only produced when binding_policy is on (the default).
     detail: str = ""  # human-readable reason (for reports / errors)
     # Structured per-component outcomes (the §7.9.2 gate table as data,
     # so consumers gate on fields instead of parsing `detail` prose):
@@ -534,6 +638,35 @@ class PQAssessment:
     # malformed to check) | "unsupported" (this verifier/mode cannot
     # check that component at all).
     legs: dict[str, str] = field(default_factory=dict)
+
+
+def _binding_cap(
+    assessment: PQAssessment,
+    *,
+    algorithm: str,
+    binding_policy: bool,
+    pinned: bool,
+) -> PQAssessment:
+    """Apply the §7.10 binding cap to a cryptographically-valid
+    assessment: an UNBOUND-construction hybrid entry earns "unbound",
+    not "valid", when the binding policy is on and no signer pin
+    matched the entry. Every other outcome passes through untouched —
+    the cap is reached only on cryptographic success."""
+    if (
+        assessment.status == "valid"
+        and algorithm == HYBRID_ALGORITHM
+        and binding_policy
+        and not pinned
+    ):
+        return PQAssessment(
+            "unbound",
+            assessment.detail
+            + " — unbound construction (SPEC §7.10): no signer pin "
+            "vouches for the key pairing, so the entry is capped "
+            "at UNBOUND",
+            legs=assessment.legs,
+        )
+    return assessment
 
 
 def assess_pq_entry(
@@ -546,6 +679,7 @@ def assess_pq_entry(
     known_keys: dict[str, str] | None = None,
     expected_signer: str | None = None,
     expected_algorithm: str | None = None,
+    binding_policy: bool = True,
 ) -> PQAssessment:
     """Assess one hybrid or PQ-only signature entry under a gate mode.
 
@@ -569,6 +703,19 @@ def assess_pq_entry(
     match the pin exactly is **invalid** (see :func:`signer_matches_pin`
     — a hybrid pin covers both key components). Pins are checked
     before any cryptographic work.
+
+    Bound entries (``ed25519+ml-dsa-65-bound``, SPEC §7.10) are
+    assessed exactly as hybrid entries except both components are
+    verified against the binding transcript, and the resolved
+    ML-DSA-65 key is required in EVERY gate mode — without it the
+    transcript cannot even be formed, so the entry is unverifiable.
+
+    ``binding_policy`` (SPEC §7.10.2) controls the cap on the unbound
+    construction: when on (the default) and no signer pin matched, an
+    unbound hybrid entry whose checked components verify reports
+    **unbound**, not valid, under every gate setting. Statement
+    authority (§7.9.4) passes False: statements keep the unbound
+    construction and their pre-binding verdicts.
     """
     if expected_algorithm is not None and algorithm != expected_algorithm:
         return PQAssessment(
@@ -588,7 +735,8 @@ def assess_pq_entry(
             legs={"ed25519": "not-checked", "ml-dsa-65": "not-checked"},
         )
     require_pq = True if require_pq is None else require_pq
-    if algorithm == HYBRID_ALGORITHM:
+    if algorithm in (HYBRID_ALGORITHM, BOUND_HYBRID_ALGORITHM):
+        bound = algorithm == BOUND_HYBRID_ALGORITHM
         if len(signature) != HYBRID_SIG_LEN:
             return PQAssessment(
                 "invalid",
@@ -606,12 +754,30 @@ def assess_pq_entry(
                 legs={"ed25519": "not-checked", "ml-dsa-65": "not-checked"},
             )
         ed_pk, ml_pk = keys
+        if bound:
+            # §7.10.1: both components cover the binding transcript,
+            # which commits to the RESOLVED key material — without
+            # the ML-DSA key the transcript cannot even be formed, in
+            # any gate mode, so the entry is unverifiable (never a
+            # classical fallback to the bare body).
+            if ml_pk is None:
+                return PQAssessment(
+                    "unverifiable",
+                    "ML-DSA public key not available for this signer; "
+                    "a bound entry cannot be verified without the "
+                    "resolved key material (SPEC §7.10.1)",
+                    legs={"ed25519": "not-checked",
+                          "ml-dsa-65": "not-checked"},
+                )
+            message = bound_signing_transcript(ed_pk, ml_pk, body)
+        else:
+            message = body
         try:
             from .crypto import is_weak_ed25519_public_key
             if is_weak_ed25519_public_key(ed_pk):
                 raise InvalidSignature("weak (small-order) ed25519 key")
             Ed25519PublicKey.from_public_bytes(ed_pk).verify(
-                signature[:ED25519_SIG_LEN], body
+                signature[:ED25519_SIG_LEN], message
             )
         except InvalidSignature:
             return PQAssessment(
@@ -624,11 +790,15 @@ def assess_pq_entry(
                 legs={"ed25519": "failed", "ml-dsa-65": "not-checked"},
             )
         if not require_pq:
-            return PQAssessment(
-                "valid",
-                "ed25519 component verified (classical gate mode; "
-                "ML-DSA component not checked)",
-                legs={"ed25519": "verified", "ml-dsa-65": "not-checked"},
+            return _binding_cap(
+                PQAssessment(
+                    "valid",
+                    "ed25519 component verified (classical gate mode; "
+                    "ML-DSA component not checked)",
+                    legs={"ed25519": "verified", "ml-dsa-65": "not-checked"},
+                ),
+                algorithm=algorithm, binding_policy=binding_policy,
+                pinned=expected_signer is not None,
             )
         if ml_pk is None:
             return PQAssessment(
@@ -644,14 +814,18 @@ def assess_pq_entry(
                 "cannot be checked under require_pq",
                 legs={"ed25519": "verified", "ml-dsa-65": "unsupported"},
             )
-        if not ml_dsa_65_verify(ml_pk, body, signature[ED25519_SIG_LEN:]):
+        if not ml_dsa_65_verify(ml_pk, message, signature[ED25519_SIG_LEN:]):
             return PQAssessment(
                 "invalid", "ML-DSA-65 component failed verification",
                 legs={"ed25519": "verified", "ml-dsa-65": "failed"},
             )
-        return PQAssessment(
-            "valid", "both hybrid components verified",
-            legs={"ed25519": "verified", "ml-dsa-65": "verified"},
+        return _binding_cap(
+            PQAssessment(
+                "valid", "both hybrid components verified",
+                legs={"ed25519": "verified", "ml-dsa-65": "verified"},
+            ),
+            algorithm=algorithm, binding_policy=binding_policy,
+            pinned=expected_signer is not None,
         )
 
     if algorithm == PQ_ONLY_ALGORITHM:
@@ -706,14 +880,16 @@ def verify_pq_entry(
     known_keys: dict[str, str] | None = None,
     expected_signer: str | None = None,
     expected_algorithm: str | None = None,
+    binding_policy: bool = True,
 ) -> str:
     """The status half of :func:`assess_pq_entry`:
-    "valid" | "invalid" | "unverifiable"."""
+    "valid" | "invalid" | "unverifiable" | "unbound"."""
     return assess_pq_entry(
         algorithm, signer, signature, body,
         require_pq=require_pq, known_keys=known_keys,
         expected_signer=expected_signer,
         expected_algorithm=expected_algorithm,
+        binding_policy=binding_policy,
     ).status
 
 
@@ -724,12 +900,19 @@ def verify_pq_entry(
 def verify_hybrid_signature(data: bytes) -> bool:
     """
     True iff ``data`` is a SPIF artifact whose primary signature is a
-    hybrid ``ed25519+ml-dsa-65`` entry with BOTH components valid over
-    the signing body (the require_pq assessment of the primary entry).
+    hybrid entry with BOTH components valid (the require_pq assessment
+    of the primary entry): an unbound ``ed25519+ml-dsa-65`` entry over
+    the signing body, or a bound ``ed25519+ml-dsa-65-bound`` entry
+    over the §7.10 binding transcript.
+
+    Since §7.10 an UNPINNED unbound entry no longer earns this
+    verifier's blessing: its assessment is "unbound", not "valid"
+    (the cross-key splice verifies cryptographically but is not
+    vouched for). Bound entries are unaffected.
 
     Returns False (never raises for content problems) when: the
     artifact does not decode, there is no primary signature, the
-    algorithm is anything other than the hybrid id (an ed25519-only
+    algorithm is anything other than a hybrid id (an ed25519-only
     artifact presented to this verifier is rejected), the concatenated
     signature is not exactly 3373 bytes, the signer field is not the
     self-describing hybrid form, or either component fails. For full
@@ -742,7 +925,9 @@ def verify_hybrid_signature(data: bytes) -> bool:
         return False
 
     sig = doc.signature
-    if sig is None or sig.algorithm != HYBRID_ALGORITHM:
+    if sig is None or sig.algorithm not in (
+        HYBRID_ALGORITHM, BOUND_HYBRID_ALGORITHM
+    ):
         return False
 
     auth_offset = _find_first_auth_chunk_offset(data)
