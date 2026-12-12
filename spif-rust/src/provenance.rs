@@ -38,16 +38,29 @@
 //!   INVALID. Only a link whose components are all non-INVALID is
 //!   demoted to UNVERIFIABLE.
 //!
+//! - Checkpoint-seal time anchoring (§7.8) is reported per seal in
+//!   the chain report's `anchors` — evidence on the same footing as
+//!   `scope_findings`: an anchor state NEVER changes a link status
+//!   or the chain status (§7.8: a failed or absent anchor is not a
+//!   trust failure of the artifact; §7.11.6: no verdict in the
+//!   section gates on a clock reading). States: `anchored`,
+//!   `unanchored`, `anchor_invalid`, `unverified` — mirroring
+//!   `spif.provenance` exactly.
+//!
 //! This module is verification-only: it exposes no issuance path at
 //! all, so the §7.11.4 bound-only issuance rule has no surface here.
 
 use crate::reader::SPIFReader;
 use crate::trust::{
-    artifact_digest, bound_signing_transcript, canonical_cbor, pq_available,
-    signer_matches_pin, verify_artifact, verify_ed25519, verify_ml_dsa_65,
-    VerifyOptions, ALG_HYBRID, ALG_HYBRID_BOUND, ALG_ML_DSA_65,
+    artifact_digest, bound_signing_transcript, canonical_cbor, extract_timestamp,
+    pq_available, scan_chunks, signer_matches_pin, verify_artifact,
+    verify_ed25519, verify_ml_dsa_65, VerifyOptions, ALG_HYBRID,
+    ALG_HYBRID_BOUND, ALG_ML_DSA_65,
 };
-use crate::types::{Signature, SPIFDocument, Value};
+use crate::types::{
+    Signature, SPIFDocument, TimestampAnchor, Value, CHUNK_CHECKSUM,
+    CHUNK_TIMESTAMP,
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::VerifyingKey;
 use std::collections::HashMap;
@@ -522,11 +535,29 @@ pub struct ScopeFinding {
     pub tools_used: Vec<Value>,
 }
 
+/// The §7.11.6 anchor report for one checkpoint_seal event: the
+/// seal's §7.8 TIMESTAMP anchor state, with the TSA identity and
+/// asserted time recorded as reported in the chunk. Mirrors
+/// `spif.provenance.AnchorReport`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnchorReport {
+    /// Chain index of the checkpoint_seal.
+    pub event_index: usize,
+    /// "anchored" | "unanchored" | "anchor_invalid" | "unverified"
+    pub state: String,
+    /// The TSA authority, as reported.
+    pub authority: Option<String>,
+    /// The TSA-asserted time, as reported.
+    pub time_ms: Option<u64>,
+}
+
 /// The §7.11.6 chain report: per-link statuses + one aggregate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainReport {
     pub chain_status: String,
     pub links: Vec<LinkReport>,
+    /// Per checkpoint_seal, in chain order (§7.11.6 anchor reporting).
+    pub anchors: Vec<AnchorReport>,
     /// No run_end: a finding, not a failure.
     pub incomplete: bool,
     pub errors: Vec<String>,
@@ -729,6 +760,111 @@ impl<'a> ChainCtx<'a> {
     }
 }
 
+/// The §6.13 countersigned body: canonical CBOR of
+/// {"artifact_digest": <hex>, "time_ms": <uint64>} — the same body
+/// the trust layer signs and checks.
+fn anchor_token_body(digest: &str, time_ms: u64) -> Vec<u8> {
+    let map = Value::Map(vec![
+        (
+            Value::Text("artifact_digest".to_string()),
+            Value::Text(digest.to_string()),
+        ),
+        (
+            Value::Text("time_ms".to_string()),
+            Value::Integer(time_ms.into()),
+        ),
+    ]);
+    canonical_cbor(&map)
+}
+
+/// Whether the artifact physically carries a TIMESTAMP chunk
+/// (regardless of whether its payload parses) — the distinction
+/// between `unanchored` (absent) and `anchor_invalid` (present but
+/// malformed). Mirrors `spif.provenance._timestamp_chunk_present`.
+fn timestamp_chunk_present(data: &[u8]) -> bool {
+    for (chunk_type, _, _) in scan_chunks(data) {
+        if chunk_type == CHUNK_CHECKSUM {
+            break;
+        }
+        if chunk_type == CHUNK_TIMESTAMP {
+            return true;
+        }
+    }
+    false
+}
+
+/// (state, authority, time_ms) for one checkpoint_seal document's
+/// §7.8 anchor, per §7.11.6's anchor reporting. `digest` is the
+/// seal's artifact_digest — the digest the countersignature must
+/// bind. Evidence only: the result never feeds a link or chain
+/// status. Mirrors `spif.provenance._assess_anchor`.
+fn assess_anchor(
+    data: &[u8],
+    digest: &str,
+    tsa_pins: Option<&[String]>,
+    known_keys: &HashMap<String, String>,
+) -> (String, Option<String>, Option<u64>) {
+    if !timestamp_chunk_present(data) {
+        return ("unanchored".to_string(), None, None);
+    }
+    let anchor: TimestampAnchor = match extract_timestamp(data) {
+        Some(a) => a,
+        // Present but malformed or ambiguous: the recorded anchor
+        // is broken.
+        None => return ("anchor_invalid".to_string(), None, None),
+    };
+    let authority = anchor.authority.clone();
+    let time_ms = anchor.time_ms;
+    let material = STANDARD
+        .decode(&authority)
+        .ok()
+        .filter(|m| m.len() == 32);
+    let key = match &material {
+        Some(m) => {
+            let arr: [u8; 32] = m.as_slice().try_into().expect("32-byte key");
+            match VerifyingKey::from_bytes(&arr) {
+                Ok(k) => k,
+                Err(_) => {
+                    return (
+                        "unverified".to_string(),
+                        Some(authority),
+                        Some(time_ms),
+                    )
+                }
+            }
+        }
+        // Not a self-describing authority (§6.13): the
+        // countersignature cannot be checked at all — §7.8's
+        // `unverified`, carried into the profile.
+        None => {
+            return (
+                "unverified".to_string(),
+                Some(authority),
+                Some(time_ms),
+            )
+        }
+    };
+    if !verify_ed25519(&key, &anchor.token, &anchor_token_body(digest, time_ms)) {
+        return (
+            "anchor_invalid".to_string(),
+            Some(authority),
+            Some(time_ms),
+        );
+    }
+    if let Some(pins) = tsa_pins {
+        if !set_matches(&authority, pins, known_keys) {
+            // Cryptographically sound, but from a TSA this consumer
+            // has not pinned: reported distinctly, never `anchored`.
+            return (
+                "unverified".to_string(),
+                Some(authority),
+                Some(time_ms),
+            );
+        }
+    }
+    ("anchored".to_string(), Some(authority), Some(time_ms))
+}
+
 /// Verify a §7.11 run record (a list of event artifact bytes, in
 /// chain order) and report per-link statuses plus the aggregate
 /// chain status. Mirrors `spif.provenance.verify_chain`.
@@ -738,12 +874,15 @@ impl<'a> ChainCtx<'a> {
 /// the §7.10.2 signer pins, applied per document (a pin matching a
 /// document's signer lifts that document's binding cap). The trust
 /// gate is the §7.9.2 default (the PQ-required policy), as in
-/// spif-py's default.
+/// spif-py's default. `tsa_pins`, when supplied, are the consumer's
+/// pinned TSA authorities for §7.11.6 anchor reporting (evidence
+/// only — anchor states never affect any status).
 pub fn verify_chain(
     events: &[Vec<u8>],
     pinning_set: &[String],
     entry_pins: &[String],
     known_keys: &HashMap<String, String>,
+    tsa_pins: Option<&[String]>,
 ) -> ChainReport {
     let mut errors: Vec<String> = Vec::new();
     let mut links: Vec<LinkReport> = Vec::new();
@@ -786,6 +925,23 @@ pub fn verify_chain(
             Some(_) => link_status_from_doc(&doc_status[i].0),
         }
     };
+
+    // --- Checkpoint-seal anchors (§7.11.6 Time: evidence only) ----------
+    let mut anchors: Vec<AnchorReport> = Vec::new();
+    for (i, event) in parsed.iter().enumerate() {
+        if let Some(event) = event {
+            if event.event_type == "checkpoint_seal" {
+                let (state, authority, time_ms) =
+                    assess_anchor(&events[i], &digests[i], tsa_pins, known_keys);
+                anchors.push(AnchorReport {
+                    event_index: i,
+                    state,
+                    authority,
+                    time_ms,
+                });
+            }
+        }
+    }
 
     // --- Chain continuity (§7.11.6) ------------------------------------
     let mut chain_broken = false;
@@ -1160,6 +1316,7 @@ pub fn verify_chain(
     ChainReport {
         chain_status: aggregate,
         links,
+        anchors,
         incomplete,
         errors,
     }

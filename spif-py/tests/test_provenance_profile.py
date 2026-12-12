@@ -21,6 +21,7 @@ from spif.pq_hybrid import (
 from spif.provenance import (
     AgentKey,
     ProvenanceEvent,
+    anchor_checkpoint_seal,
     build_event_document,
     issue_certificate,
     issue_delegation,
@@ -29,7 +30,12 @@ from spif.provenance import (
     task_state_digest,
     verify_chain,
 )
-from spif.trust import artifact_digest
+from spif.trust import (
+    artifact_digest,
+    attach_timestamp,
+    create_timestamp_anchor,
+)
+from spif.types import TimestampAnchor
 
 pytestmark = pytest.mark.skipif(
     not pq_available(), reason="requires the ML-DSA-65 backend (pqcrypto)"
@@ -463,3 +469,114 @@ def test_tampered_certificate_chain_is_invalid():
     seg = _segment(artifact_digest(rc), artifact_digest(cert))
     report = verify_chain([rs, cert, rc, seg], **PINS)
     assert report.chain_status == "INVALID"
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint-seal anchoring (§7.8 / §7.11.6 Time): anchor state is
+# evidence — it is reported per seal and NEVER changes a status.
+# ---------------------------------------------------------------------------
+
+import base64
+
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+TSA = _ed("tsa")
+TSA_OTHER = _ed("tsa-other")
+ANCHOR_MS = TS0 + 6000
+
+
+def _authority_of(key) -> str:
+    return base64.b64encode(
+        key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    ).decode("ascii")
+
+
+def _seal(prev, *, transform=None):
+    ev = ProvenanceEvent(
+        event_type="checkpoint_seal", event_id="e-seal", run_id="run-t",
+        timestamp_ms=TS0 + 3, agent=A.signer_id, prev=prev,
+        cert_chain=[CERT_A], fields={"covers": prev},
+    )
+    data = sign_event(ev, A)
+    return transform(data) if transform is not None else data
+
+
+def _sealed_chain(**seal_kw):
+    rs = _run_start()
+    seal = _seal(artifact_digest(rs), **seal_kw)
+    end = _run_end(artifact_digest(seal))
+    return [rs, seal, end]
+
+
+def test_seal_anchor_anchored():
+    chain = _sealed_chain(transform=lambda d: anchor_checkpoint_seal(
+        d, TSA, time_ms=ANCHOR_MS))
+    report = verify_chain(chain, **PINS)
+    assert report.chain_status == "VALID"
+    assert len(report.anchors) == 1
+    anchor = report.anchors[0]
+    assert anchor.event_index == 1
+    assert anchor.state == "anchored"
+    assert anchor.authority == _authority_of(TSA)
+    assert anchor.time_ms == ANCHOR_MS
+
+
+def test_seal_without_anchor_reports_unanchored():
+    report = verify_chain(_sealed_chain(), **PINS)
+    assert report.chain_status == "VALID"
+    assert len(report.anchors) == 1
+    anchor = report.anchors[0]
+    assert anchor.state == "unanchored"
+    assert anchor.authority is None and anchor.time_ms is None
+
+
+def test_seal_anchor_tampered_token_is_evidence_not_failure():
+    # In-process mutation probe (kit case 48 at unit level): flipping
+    # one token byte flips anchored -> anchor_invalid, and the chain
+    # verdict does not move.
+    good = _sealed_chain(transform=lambda d: anchor_checkpoint_seal(
+        d, TSA, time_ms=ANCHOR_MS))
+    assert verify_chain(good, **PINS).anchors[0].state == "anchored"
+
+    def tamper(data):
+        anchor = create_timestamp_anchor(data, TSA, time_ms=ANCHOR_MS)
+        broken = bytes([anchor.token[0] ^ 0x01]) + anchor.token[1:]
+        return attach_timestamp(data, TimestampAnchor(
+            authority=anchor.authority, time_ms=anchor.time_ms,
+            token=broken))
+
+    bad = _sealed_chain(transform=tamper)
+    report = verify_chain(bad, **PINS)
+    assert report.anchors[0].state == "anchor_invalid"
+    assert report.chain_status == "VALID"  # §7.8: not a trust failure
+
+
+def test_seal_anchor_wrong_digest_is_invalid():
+    rs = _run_start()
+
+    def wrong_digest(data):
+        anchor = create_timestamp_anchor(rs, TSA, time_ms=ANCHOR_MS)
+        return attach_timestamp(data, anchor)
+
+    seal = _seal(artifact_digest(rs), transform=wrong_digest)
+    end = _run_end(artifact_digest(seal))
+    report = verify_chain([rs, seal, end], **PINS)
+    assert report.anchors[0].state == "anchor_invalid"
+    assert report.chain_status == "VALID"
+
+
+def test_seal_anchor_tsa_pins():
+    chain = _sealed_chain(transform=lambda d: anchor_checkpoint_seal(
+        d, TSA, time_ms=ANCHOR_MS))
+    pinned = verify_chain(chain, tsa_pins=[_authority_of(TSA)], **PINS)
+    assert pinned.anchors[0].state == "anchored"
+    unpinned = verify_chain(
+        chain, tsa_pins=[_authority_of(TSA_OTHER)], **PINS)
+    assert unpinned.anchors[0].state == "unverified"
+    assert unpinned.anchors[0].authority == _authority_of(TSA)
+    assert unpinned.chain_status == "VALID"
+
+
+def test_anchor_helper_rejects_non_seal():
+    with pytest.raises(ValueError):
+        anchor_checkpoint_seal(_run_start(), TSA, time_ms=ANCHOR_MS)

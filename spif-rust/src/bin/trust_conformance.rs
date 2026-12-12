@@ -20,15 +20,16 @@
 //!
 //!   trust_conformance verify-chain <event.spif> [event.spif ...]
 //!       [--profile-pins <pins.json>]
-//!       The §7.11 profile mode (cases 39-46 of the kit): verifies a
+//!       The §7.11 profile mode (cases 39-52 of the kit): verifies a
 //!       whole agent-provenance event chain with
 //!       `spif_rust::provenance::verify_chain` and prints the profile
 //!       report as JSON with the same fields the Python adapter
 //!       produces: {chain_status, links:[{kind, status, attestation,
 //!       documents:[{trust_status, signature_status}],
-//!       scope_findings:[{kind, segment_id, ...}]}]}. The pins
+//!       scope_findings:[{kind, segment_id, ...}]}],
+//!       anchors:[{event_index, state, authority, time_ms}]}. The pins
 //!       file is the case's aux JSON: {"pinning_set": [...],
-//!       "entry_pins": [...]}.
+//!       "entry_pins": [...], "tsa_pins": [...] (optional)}.
 
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -321,6 +322,7 @@ fn cmd_verify_chain(args: &[String]) -> i32 {
         return 2;
     }
     let (mut pinning_set, mut entry_pins) = (Vec::new(), Vec::new());
+    let mut tsa_pins: Option<Vec<String>> = None;
     if let Some(path) = &pins_path {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -338,6 +340,9 @@ fn cmd_verify_chain(args: &[String]) -> i32 {
         };
         pinning_set = load_string_list(&pins, "pinning_set");
         entry_pins = load_string_list(&pins, "entry_pins");
+        if pins.get("tsa_pins").is_some() {
+            tsa_pins = Some(load_string_list(&pins, "tsa_pins"));
+        }
     }
     let mut events: Vec<Vec<u8>> = Vec::new();
     for path in &chain_paths {
@@ -349,9 +354,23 @@ fn cmd_verify_chain(args: &[String]) -> i32 {
             }
         }
     }
-    let report = verify_chain(&events, &pinning_set, &entry_pins, &HashMap::new());
+    let report = verify_chain(
+        &events,
+        &pinning_set,
+        &entry_pins,
+        &HashMap::new(),
+        tsa_pins.as_deref(),
+    );
     let out = serde_json::json!({
         "chain_status": report.chain_status,
+        "anchors": report.anchors.iter().map(|anchor| {
+            serde_json::json!({
+                "event_index": anchor.event_index,
+                "state": anchor.state,
+                "authority": anchor.authority,
+                "time_ms": anchor.time_ms,
+            })
+        }).collect::<Vec<_>>(),
         "links": report.links.iter().map(|link| {
             serde_json::json!({
                 "kind": link.kind,

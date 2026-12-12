@@ -78,6 +78,7 @@ from .provenance import (
     Certificate,
     ProvenanceEvent,
     LinkReport,
+    AnchorReport,
     ChainReport,
     build_event_document as build_provenance_event_document,
     event_from_document as provenance_event_from_document,
@@ -86,6 +87,7 @@ from .provenance import (
     verify_certificate,
     issue_delegation,
     sign_receipt,
+    anchor_checkpoint_seal,
     task_state_digest,
     verify_chain as verify_provenance_chain,
 )
@@ -119,8 +121,9 @@ __all__ = [
     "EVENT_TYPES", "EVENT_ROLE_BY_TYPE", "GovernanceEvent", "TrustDecision",
     "build_event_document", "event_from_document", "sign_event", "sign_event_hybrid", "verify_event", "verify_chain",
     "PROVENANCE_PROFILE_NAME", "AgentKey", "Certificate", "ProvenanceEvent",
-    "LinkReport", "ChainReport", "build_provenance_event_document",
+    "LinkReport", "AnchorReport", "ChainReport", "build_provenance_event_document",
     "provenance_event_from_document", "sign_provenance_event",
     "issue_certificate", "verify_certificate", "issue_delegation",
-    "sign_receipt", "task_state_digest", "verify_provenance_chain",
+    "sign_receipt", "anchor_checkpoint_seal", "task_state_digest",
+    "verify_provenance_chain",
 ]

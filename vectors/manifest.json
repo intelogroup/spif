@@ -997,6 +997,174 @@
         ]
       },
       "rust_agreement": "evaluated"
+    },
+    {
+      "id": "47",
+      "name": "checkpoint_seal_anchored",
+      "description": "\u00a77.11.6/\u00a77.8 case 47: checkpoint_seal carrying a valid TIMESTAMP anchor from a recorded (self-describing) TSA; no consumer TSA pins supplied. Seal reports anchored; chain VALID. Executed by the provenance adapter.",
+      "artifact": "artifacts/47a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/47a_run_start.spif",
+          "artifacts/47b_seal.spif",
+          "artifacts/47c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_47.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchored",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "48",
+      "name": "checkpoint_seal_anchor_tampered",
+      "description": "\u00a77.11.6/\u00a77.8 case 48: the seal's anchor token is corrupted after issuance. Seal reports anchor_invalid (evidence); the chain still verifies VALID \u2014 a failed countersignature is not a trust failure of the artifact (\u00a77.8).",
+      "artifact": "artifacts/48a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/48a_run_start.spif",
+          "artifacts/48b_seal.spif",
+          "artifacts/48c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_48.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchor_invalid",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "49",
+      "name": "checkpoint_seal_anchor_wrong_digest",
+      "description": "\u00a77.11.6/\u00a77.8 case 49: the attached anchor countersigns the run_start document's digest, not the seal's. Seal reports anchor_invalid; chain VALID.",
+      "artifact": "artifacts/49a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/49a_run_start.spif",
+          "artifacts/49b_seal.spif",
+          "artifacts/49c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_49.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchor_invalid",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "50",
+      "name": "checkpoint_seal_unanchored",
+      "description": "\u00a77.11.6/\u00a77.8 case 50: checkpoint_seal with no TIMESTAMP chunk. Seal reports unanchored; chain VALID with statuses identical to the anchored chain (\u00a77.8: absence never invalidates).",
+      "artifact": "artifacts/50a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/50a_run_start.spif",
+          "artifacts/50b_seal.spif",
+          "artifacts/50c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_50.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "unanchored",
+            "authority": null,
+            "time_ms": null
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "51",
+      "name": "checkpoint_seal_anchor_tsa_pinned",
+      "description": "\u00a77.11.6/\u00a77.8 case 51: case 47's anchored seal, verified with consumer TSA pins naming the issuing TSA. Seal reports anchored; chain VALID.",
+      "artifact": "artifacts/47a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/47a_run_start.spif",
+          "artifacts/47b_seal.spif",
+          "artifacts/47c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_51.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchored",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "52",
+      "name": "checkpoint_seal_anchor_tsa_unpinned",
+      "description": "\u00a77.11.6/\u00a77.8 case 52: case 47's anchored seal, verified with consumer TSA pins naming a DIFFERENT TSA. The countersignature is sound but the authority is unpinned: seal reports unverified (distinct from anchored and from anchor_invalid); chain VALID.",
+      "artifact": "artifacts/47a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/47a_run_start.spif",
+          "artifacts/47b_seal.spif",
+          "artifacts/47c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_52.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "unverified",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
     }
   ]
 }

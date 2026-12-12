@@ -293,6 +293,23 @@ events is established by the chain and the digests, not by clocks:
 as in §7.7, a verifier MUST NOT gate any verdict in this section on
 a clock reading.
 
+**Anchor reporting.** For each `checkpoint_seal`, the verifier
+reports the seal's anchor state alongside the link reports, with
+the TSA identity and asserted time recorded as reported in the
+chunk: `anchored` (a §7.8 TIMESTAMP chunk is present and its
+countersignature verifies over the seal's `artifact_digest`, and —
+when the consumer supplies TSA pins — the anchor's authority is
+among them), `unanchored` (no TIMESTAMP chunk), `anchor_invalid`
+(a chunk is present but malformed, or its countersignature does
+not verify over the seal's digest), or `unverified` (the
+countersignature verifies but the consumer's TSA pins name other
+authorities, or the authority is not a self-describing key and the
+countersignature cannot be checked). Anchor state is evidence, on
+the same footing as §7.11.4's scope findings: it never changes a
+link status or the chain status — §7.8's rule that a failed or
+absent anchor is not a trust failure of the artifact, and this
+section's rule that no verdict gates on a clock, both apply.
+
 ---
 
 ## Conformance vector definitions (draft)
