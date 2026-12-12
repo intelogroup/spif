@@ -529,7 +529,7 @@ fn resolve_signer_key(
     pubkey_from_b64(signer_id)
 }
 
-fn verify_ed25519(key: &VerifyingKey, signature_bytes: &[u8], body: &[u8]) -> bool {
+pub(crate) fn verify_ed25519(key: &VerifyingKey, signature_bytes: &[u8], body: &[u8]) -> bool {
     // Weak (small-order) public keys are never legitimate signers, and
     // dalek's cofactored verify can accept a forged signature under
     // one for a fraction of messages (an all-zero key/signature pair
@@ -612,7 +612,7 @@ pub fn pq_available() -> bool {
 }
 
 #[cfg(feature = "pq")]
-fn verify_ml_dsa_65(public_key: &[u8], signature_bytes: &[u8], body: &[u8]) -> bool {
+pub(crate) fn verify_ml_dsa_65(public_key: &[u8], signature_bytes: &[u8], body: &[u8]) -> bool {
     use ml_dsa::{EncodedSignature, EncodedVerifyingKey, KeyInit, MlDsa65, Signature, Verifier};
     let Ok(enc_key) = EncodedVerifyingKey::<MlDsa65>::try_from(public_key) else {
         return false;
@@ -628,7 +628,7 @@ fn verify_ml_dsa_65(public_key: &[u8], signature_bytes: &[u8], body: &[u8]) -> b
 }
 
 #[cfg(not(feature = "pq"))]
-fn verify_ml_dsa_65(_public_key: &[u8], _signature_bytes: &[u8], _body: &[u8]) -> bool {
+pub(crate) fn verify_ml_dsa_65(_public_key: &[u8], _signature_bytes: &[u8], _body: &[u8]) -> bool {
     false
 }
 
