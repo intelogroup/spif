@@ -25,7 +25,8 @@
 //!       `spif_rust::provenance::verify_chain` and prints the profile
 //!       report as JSON with the same fields the Python adapter
 //!       produces: {chain_status, links:[{kind, status, attestation,
-//!       documents:[{trust_status, signature_status}]}]}. The pins
+//!       documents:[{trust_status, signature_status}],
+//!       scope_findings:[{kind, segment_id, ...}]}]}. The pins
 //!       file is the case's aux JSON: {"pinning_set": [...],
 //!       "entry_pins": [...]}.
 
@@ -201,6 +202,86 @@ fn cmd_verify(args: &[String]) -> i32 {
     0
 }
 
+/// JSON rendering of a CBOR value, mirroring how spif-py's report
+/// dicts carry the same data (maps keep only text keys, tags unwrap,
+/// byte strings become arrays of byte values).
+fn value_to_json(v: &Value) -> serde_json::Value {
+    match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Integer(i) => {
+            let v128: i128 = (*i).into();
+            if let Ok(v) = i64::try_from(v128) {
+                serde_json::json!(v)
+            } else if let Ok(v) = u64::try_from(v128) {
+                serde_json::json!(v)
+            } else {
+                serde_json::Value::String(v128.to_string())
+            }
+        }
+        Value::Float(f) => number_to_json(*f),
+        Value::Bytes(b) => {
+            serde_json::Value::Array(b.iter().map(|x| serde_json::json!(x)).collect())
+        }
+        Value::Text(s) => serde_json::Value::String(s.clone()),
+        Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(value_to_json).collect())
+        }
+        Value::Map(pairs) => {
+            let mut obj = serde_json::Map::new();
+            for (k, val) in pairs {
+                if let Value::Text(ks) = k {
+                    obj.insert(ks.clone(), value_to_json(val));
+                }
+            }
+            serde_json::Value::Object(obj)
+        }
+        Value::Tag(_, inner) => value_to_json(inner),
+        _ => serde_json::Value::Null,
+    }
+}
+
+/// JSON rendering of an f64 report figure: integral values print as
+/// integers, matching spif-py's scope findings, whose cost/ceiling
+/// values keep the artifact's integer representation.
+fn number_to_json(f: f64) -> serde_json::Value {
+    const MAX_EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
+    if f.is_finite() && f.fract() == 0.0 && f.abs() <= MAX_EXACT {
+        return serde_json::json!(f as i64);
+    }
+    serde_json::Number::from_f64(f)
+        .map(serde_json::Value::Number)
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// One §7.11.4 scope finding as the JSON object spif-py's report
+/// carries: {kind, segment_id} plus cost/spend_ceiling for a
+/// budget_exceeded finding or tools_used for a scope_exceeded one.
+fn scope_finding_to_json(f: &spif_rust::provenance::ScopeFinding) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("kind".to_string(), serde_json::json!(f.kind));
+    obj.insert(
+        "segment_id".to_string(),
+        f.segment_id
+            .as_ref()
+            .map(value_to_json)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    if let Some(cost) = f.cost {
+        obj.insert("cost".to_string(), number_to_json(cost));
+    }
+    if let Some(ceiling) = f.spend_ceiling {
+        obj.insert("spend_ceiling".to_string(), number_to_json(ceiling));
+    }
+    if f.kind == "scope_exceeded" {
+        obj.insert(
+            "tools_used".to_string(),
+            serde_json::Value::Array(f.tools_used.iter().map(value_to_json).collect()),
+        );
+    }
+    serde_json::Value::Object(obj)
+}
+
 fn load_string_list(value: &serde_json::Value, key: &str) -> Vec<String> {
     value
         .get(key)
@@ -282,6 +363,9 @@ fn cmd_verify_chain(args: &[String]) -> i32 {
                         "signature_status": d.signature_status,
                     })
                 }).collect::<Vec<_>>(),
+                "scope_findings": link.scope_findings.iter()
+                    .map(scope_finding_to_json)
+                    .collect::<Vec<_>>(),
             })
         }).collect::<Vec<_>>(),
     });

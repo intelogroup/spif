@@ -593,7 +593,8 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           },
           {
             "kind": "segment",
@@ -604,12 +605,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "40a",
@@ -643,7 +644,8 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           },
           {
             "kind": "segment",
@@ -654,12 +656,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "40b",
@@ -693,7 +695,8 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           },
           {
             "kind": "segment",
@@ -704,12 +707,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "41",
@@ -743,7 +746,8 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           },
           {
             "kind": "segment",
@@ -754,12 +758,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "42",
@@ -791,12 +795,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "43",
@@ -829,12 +833,12 @@
                 "trust_status": "UNBOUND",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "44",
@@ -867,12 +871,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "45",
@@ -906,7 +910,8 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           },
           {
             "kind": "segment",
@@ -917,12 +922,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     },
     {
       "id": "46",
@@ -958,7 +963,8 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           },
           {
             "kind": "delegation",
@@ -973,7 +979,8 @@
                 "trust_status": "UNBOUND",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           },
           {
             "kind": "segment",
@@ -984,12 +991,12 @@
                 "trust_status": "VALID",
                 "signature_status": "valid"
               }
-            ]
+            ],
+            "scope_findings": []
           }
         ]
       },
-      "rust_agreement": "blocked",
-      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+      "rust_agreement": "evaluated"
     }
   ]
 }
