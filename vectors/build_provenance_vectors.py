@@ -204,15 +204,10 @@ def main() -> None:
     authority_domestic = {"org": P.signer_id, "delegate_org": P.signer_id}
 
     cases: list[dict] = []
-    rust_blocked = {
-        "rust_agreement": "blocked",
-        "rust_blocked_reason": (
-            "the Rust trust_conformance binary has no §7.11 profile "
-            "mode (document-level verification only); the profile "
-            "chain verdict is Python-only in this kit version — "
-            "BLOCKED, not passed, on the Rust column"
-        ),
-    }
+    # The Rust binary has a §7.11 profile mode (verify-chain), and
+    # the runner evaluates the Rust axis for these cases: the
+    # manifest says so itself.
+    rust_evaluated = {"rust_agreement": "evaluated"}
 
     def delegation(chain: Chain, name: str, *, unbound: bool = False,
                    delegate: AgentKey = B, model: dict = MODEL_B,
@@ -314,7 +309,7 @@ def main() -> None:
                  "documents": [_doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
 
     # --- Case 40a: receipt-digest mismatch ------------------------------
@@ -345,7 +340,7 @@ def main() -> None:
                  "documents": [_doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
 
     # --- Case 40b: segment-digest mismatch ------------------------------
@@ -377,7 +372,7 @@ def main() -> None:
                  "documents": [_doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
 
     # --- Case 41: model swap ---------------------------------------------
@@ -409,7 +404,7 @@ def main() -> None:
                  "documents": [_doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
 
     # --- Case 42: delegation splice ---------------------------------------
@@ -434,7 +429,7 @@ def main() -> None:
                  "documents": [_doc("VALID"), _doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
 
     # --- Cases 43/44: unbound legacy handoff, unpinned / pinned ------------
@@ -462,7 +457,7 @@ def main() -> None:
                  "documents": [_doc("UNBOUND"), _doc("UNBOUND")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
     cases.append({
         "id": "44", "name": "delegation_unbound_pinned",
@@ -479,7 +474,7 @@ def main() -> None:
                  "documents": [_doc("VALID"), _doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
 
     # --- Case 45: cross-org, unpinned ---------------------------------------
@@ -515,7 +510,7 @@ def main() -> None:
                  "documents": [_doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
 
     # --- Case 46: unbound middle link ---------------------------------------
@@ -572,8 +567,16 @@ def main() -> None:
                  "documents": [_doc("VALID")]},
             ],
         },
-        **rust_blocked,
+        **rust_evaluated,
     })
+
+    # Every §7.11 link reports its scope_findings (§7.11.4 evidence)
+    # and the runner asserts the field on both axes; the vector
+    # chains carry no model_segment_end events, so every findings
+    # list is empty.
+    for _case in cases:
+        for _link in _case["expected"]["links"]:
+            _link["scope_findings"] = []
 
     # --- Manifest + acceptance-target hashes --------------------------------
     manifest_path = HERE / "manifest.json"

@@ -90,11 +90,14 @@ per-link statuses with each underlying document's trust fields.
 Each case's chain artifacts are listed in its manifest `inputs.chain`;
 the consumer pins (per-build signer ids) live in `aux/prov_*.json`.
 `provenance-hashes.json` pins the SHA-256 of the generated artifacts
-and of the manifest's profile-case entries. These cases have **no
-Rust column**: the Rust `trust_conformance` binary verifies single
-documents and has no §7.11 profile mode, so the manifest marks them
-`rust_agreement: "blocked"` and the runner surfaces BLOCKED on the
-Rust axis alongside the Python result — never a pass, never silent.
+and of the manifest's profile-case entries. These cases also carry a
+**Rust column**: the Rust `trust_conformance` binary's `verify-chain`
+profile mode evaluates the whole chain itself, so the manifest marks
+them `rust_agreement: "evaluated"` and the runner compares the
+binary's report with the expectation field for field (including each
+link's `scope_findings`) — a Python pass whose Rust verdict differs
+fails the case, and the Rust axis is BLOCKED only when no Rust binary
+is available, never silently passed.
 
 Cases 16–23 are the **negative corpus**, built by
 `build_negative_vectors.py` and seeded from the adversarial loop's
