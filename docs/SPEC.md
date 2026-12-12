@@ -781,6 +781,27 @@ ed25519 component and another signer's ML-DSA-65 component matches
 neither signer's pin. Pins are opt-in: with no pin supplied, no pin
 is applied, and gate behaviour is exactly as above.
 
+**Documented behaviour of the reader surfaces.** Two behaviours of
+the reference surfaces are deliberate, and are recorded here so they
+are not mistaken for gate semantics:
+
+- The reader's boolean surface (`SPIFReader.verify_signature`)
+  verifies classical (`"ed25519"`) entries classically under *every*
+  gate setting, including the default: the gate governs PQ-bearing
+  entries, and a genuine classical-only artifact returns True. The
+  default policy's refusal of classical-only artifacts
+  (UNVERIFIABLE) is a trust-layer status; the boolean surface has no
+  UNVERIFIABLE outcome. A consumer who needs the policy enforced
+  must consume the trust layer (or the CLI), not the boolean reader.
+- On the trust layer, an explicit `require_pq=True` selection is
+  *not* the default policy: it applies the require_pq column of the
+  table above, under which a genuine classical-only entry verifies
+  classically and is VALID. Only the defaulted selection (no gate
+  argument) applies the PQ-required policy to classical-only
+  entries. A consumer passing `require_pq=True` expecting maximal
+  strictness gets strictly less than the default for classical-only
+  artifacts.
+
 #### 7.9.3 Hybrid key management
 
 - A hybrid signer is **one identity with two key components**. Keystores
@@ -1312,6 +1333,31 @@ The PAYLOAD CBOR array contains one map:
 ---
 
 ## Appendix B: Changelog
+
+**Post-v1.5 hardening addenda** (landed additively after implementation
+release 1.4.3; no version renumber — this entry is the bookkeeping record
+of the convention that post-1.4.3 additions land additively, in place,
+until a future renumber is declared):
+- §7.9.2 gate hardened in place: the two v1.4 modes became a tri-state
+  selection — the default moved to the PQ-required policy (a genuine
+  classical-only entry is UNVERIFIABLE, never VALID) — and consumer pins
+  (`expected_signer` / `expected_algorithm`) were added. The section text
+  records the change; the v1.4 entry below describes the original
+  two-mode form as released
+- §7.9.5: PQ-only signing implemented (`sign_document_pq_only`); the
+  v1.4 spec-only restriction on `"ml-dsa-65"` signatures is lifted
+- §7.9.6 (new): the clinical-governance profile is brought under §7.9 —
+  hybrid governance events (`sign_event_hybrid`), the §7.9.2 tri-state
+  gate in `verify_event` / `verify_chain`, and consumer pins
+- §7.10: signer binding — recorded in the v1.5 entry below as that
+  addendum shipped; listed here so the hardening set is complete in one
+  place
+- §7.11: the agent provenance profile (run/segment records, delegation
+  certificates, chain verification) lives as a draft amendment in
+  `docs/PROVENANCE-PROFILE.md`, implemented by both reference
+  implementations; it is not yet folded into this document
+- No wire-format version bump in any of the above; the specification
+  version line is unchanged
 
 **v2.0** (breaking wire change, see §2.2 and §4.1):
 - Wire format version `0x03`: canonical CBOR converges to IETF deterministic
