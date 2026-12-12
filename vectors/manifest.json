@@ -560,6 +560,436 @@
         "forged_revocations": 0,
         "references": []
       }
+    },
+    {
+      "id": "39",
+      "name": "delegation_valid",
+      "description": "\u00a77.11 case 39: bound hybrid delegation A->B, B's receipt over the same digests, B's first segment matching both. Chain VALID, every link VALID. Executed by the provenance adapter.",
+      "artifact": "artifacts/39a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/39a_run_start.spif",
+          "artifacts/39b_delegation.spif",
+          "artifacts/39c_receipt.spif",
+          "artifacts/39d_segment.spif",
+          "artifacts/39e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_39.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "40a",
+      "name": "delegation_receipt_digest_mismatch",
+      "description": "\u00a77.11 case 40a: the receipt's task_state_digest no longer equals the certificate's (check 2). Chain INVALID, delegation link INVALID; both documents' own signatures still verify.",
+      "artifact": "artifacts/40a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/40a_run_start.spif",
+          "artifacts/40a_delegation.spif",
+          "artifacts/40a_receipt.spif",
+          "artifacts/40a_segment.spif",
+          "artifacts/40a_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_40a.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "40b",
+      "name": "delegation_segment_digest_mismatch",
+      "description": "\u00a77.11 case 40b: receipt matches the certificate, but B's first segment records a different task_state_digest as its input (check 4). Chain INVALID, delegation link INVALID; documents' own signatures still verify.",
+      "artifact": "artifacts/40b_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/40b_run_start.spif",
+          "artifacts/40b_delegation.spif",
+          "artifacts/40b_receipt.spif",
+          "artifacts/40b_segment.spif",
+          "artifacts/40b_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_40b.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          },
+          {
+            "kind": "segment",
+            "status": "INVALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "41",
+      "name": "delegation_model_swap",
+      "description": "\u00a77.11 case 41: B's first segment records a different model identity than the certificate's delegate_model (check 4). Chain INVALID, delegation link INVALID.",
+      "artifact": "artifacts/41a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/41a_run_start.spif",
+          "artifacts/41b_delegation.spif",
+          "artifacts/41c_receipt.spif",
+          "artifacts/41d_segment.spif",
+          "artifacts/41e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_41.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          },
+          {
+            "kind": "segment",
+            "status": "INVALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "42",
+      "name": "delegation_splice",
+      "description": "\u00a77.11 case 42: A's genuine certificate binding B, paired with a receipt over the correct digests signed by an attacker's key C (check 3). Chain INVALID, delegation link INVALID.",
+      "artifact": "artifacts/42a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/42a_run_start.spif",
+          "artifacts/42b_delegation.spif",
+          "artifacts/42c_receipt.spif"
+        ],
+        "profile_pins": "aux/prov_42.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "43",
+      "name": "delegation_unbound_legacy",
+      "description": "\u00a77.11 case 43: the handoff issued with the unbound hybrid construction, no consumer pin. Chain UNBOUND, delegation link UNBOUND; both documents report trust UNBOUND, signature valid (the \u00a77.10.2 cap applied to a chain).",
+      "artifact": "artifacts/43a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/43a_run_start.spif",
+          "artifacts/43b_delegation.spif",
+          "artifacts/43c_receipt.spif",
+          "artifacts/43d_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_43.json"
+      },
+      "expected": {
+        "chain_status": "UNBOUND",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "UNBOUND",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "44",
+      "name": "delegation_unbound_pinned",
+      "description": "\u00a77.11 case 44: case 43's artifacts, verified with entry pins matching both signers. The pins lift the \u00a77.10.2 cap: chain VALID.",
+      "artifact": "artifacts/43a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/43a_run_start.spif",
+          "artifacts/43b_delegation.spif",
+          "artifacts/43c_receipt.spif",
+          "artifacts/43d_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_44.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "45",
+      "name": "delegation_cross_org_unpinned",
+      "description": "\u00a77.11 case 45: certificate under org X delegating to B under org Y, authority field recording the crossing; the consumer's pinning set names neither chain. Chain UNVERIFIABLE; the foreign link UNVERIFIABLE, not INVALID.",
+      "artifact": "artifacts/45a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/45a_run_start.spif",
+          "artifacts/45b_delegation.spif",
+          "artifacts/45c_receipt.spif",
+          "artifacts/45d_segment.spif",
+          "artifacts/45e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_45.json"
+      },
+      "expected": {
+        "chain_status": "UNVERIFIABLE",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "UNVERIFIABLE",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          },
+          {
+            "kind": "segment",
+            "status": "UNVERIFIABLE",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
+    },
+    {
+      "id": "46",
+      "name": "delegation_unbound_middle_link",
+      "description": "\u00a77.11 case 46: case 39's bound handoff opens the chain; mid-chain B delegates to C with the unbound construction; a bound segment from C follows. Chain UNBOUND \u2014 the cap propagates and the later bound link does not launder it back to VALID.",
+      "artifact": "artifacts/46a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/46a_run_start.spif",
+          "artifacts/46b_delegation.spif",
+          "artifacts/46c_receipt.spif",
+          "artifacts/46d_delegation_mid.spif",
+          "artifacts/46e_receipt.spif",
+          "artifacts/46f_segment.spif",
+          "artifacts/46g_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_46.json"
+      },
+      "expected": {
+        "chain_status": "UNBOUND",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          },
+          {
+            "kind": "delegation",
+            "status": "UNBOUND",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              }
+            ]
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ]
+          }
+        ]
+      },
+      "rust_agreement": "blocked",
+      "rust_blocked_reason": "the Rust trust_conformance binary has no \u00a77.11 profile mode (document-level verification only); the profile chain verdict is Python-only in this kit version \u2014 BLOCKED, not passed, on the Rust column"
     }
   ]
 }

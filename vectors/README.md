@@ -21,6 +21,7 @@ python build_vectors.py          # regenerate artifacts + manifest for cases 01-
 python build_pq_vectors.py       # regenerate artifacts + manifest for cases 12-15 (needs the 'pq' extra)
 python build_negative_vectors.py # regenerate artifacts + manifest for cases 16-23 (case 23 needs the 'pq' extra at build time)
 python build_v2_vectors.py       # regenerate artifacts + manifest for cases 26-34 (deterministic)
+python build_provenance_vectors.py # regenerate artifacts + manifest for cases 39-46 (needs the 'pq' extra)
 python run_conformance.py        # execute all cases against spif-py
 ```
 
@@ -67,6 +68,33 @@ replacing the adapter function in `run_conformance.py`.
 | 32 | neg_legacy_intkey_order_v3    | INVALID ({-1, 24} in legacy order at 0x03 — bytewise rule adopted 2026-11-07) |
 | 33 | legacy_intkey_order_accepted_v2 | VALID (the case-32 construction at wire 0x02)              |
 | 34 | bytewise_intkey_order_v3      | VALID ({24, -1} in bytewise order at 0x03)                   |
+| 35 | bound_valid                   | VALID (signer-bound hybrid, §7.10 — both components over the binding transcript) |
+| 36 | bound_splice                  | INVALID (bound signer field's ML-DSA half swapped — the transcript names the original pairing) |
+| 37 | bound_valid_classical         | VALID (case 35's artifact under the classical gate)          |
+| 38 | unbound_capped_classical      | UNBOUND (genuine unbound hybrid, unpinned — §7.10.2 cap; signature valid) |
+| 39 | delegation_valid              | Chain VALID (§7.11: bound delegation + receipt + matching segment) — adapter `provenance` |
+| 40a | delegation_receipt_digest_mismatch | Chain INVALID (receipt task_state_digest ≠ certificate's — check 2; signatures still verify) |
+| 40b | delegation_segment_digest_mismatch | Chain INVALID (first segment's input digest ≠ certificate's — check 4) |
+| 41 | delegation_model_swap         | Chain INVALID (segment model ≠ certificate's delegate_model — check 4) |
+| 42 | delegation_splice             | Chain INVALID (receipt signed by an attacker's key, not the delegate — check 3) |
+| 43 | delegation_unbound_legacy     | Chain UNBOUND (unbound hybrid handoff, no pin — §7.10.2 cap on a chain) |
+| 44 | delegation_unbound_pinned     | Chain VALID (case 43's artifacts with pins matching both signers) |
+| 45 | delegation_cross_org_unpinned | Chain UNVERIFIABLE (foreign chain named by no pin — not INVALID) |
+| 46 | delegation_unbound_middle_link | Chain UNBOUND (unbound mid-chain delegation; the later bound link does not launder it) |
+
+Cases 39–46 are the **§7.11 agent-provenance** cases
+(`docs/PROVENANCE-PROFILE.md`), built by `build_provenance_vectors.py`
+and executed by the `provenance` adapter (`spif.provenance.verify_chain`),
+which asserts the profile-level fields — `chain_status` and the
+per-link statuses with each underlying document's trust fields.
+Each case's chain artifacts are listed in its manifest `inputs.chain`;
+the consumer pins (per-build signer ids) live in `aux/prov_*.json`.
+`provenance-hashes.json` pins the SHA-256 of the generated artifacts
+and of the manifest's profile-case entries. These cases have **no
+Rust column**: the Rust `trust_conformance` binary verifies single
+documents and has no §7.11 profile mode, so the manifest marks them
+`rust_agreement: "blocked"` and the runner surfaces BLOCKED on the
+Rust axis alongside the Python result — never a pass, never silent.
 
 Cases 16–23 are the **negative corpus**, built by
 `build_negative_vectors.py` and seeded from the adversarial loop's
