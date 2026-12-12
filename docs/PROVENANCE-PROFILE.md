@@ -177,8 +177,8 @@ the key the certificate certifies as `delegate`.
 
 **Signing construction.** A certificate or receipt signed by a
 hybrid signer MUST use the bound construction
-(`"ed25519+ml-dsa-65-bound"`, §7.10) when the signing implementation
-supports it; new signers MUST NOT issue unbound hybrid delegations.
+(`"ed25519+ml-dsa-65-bound"`, §7.10); new signers MUST NOT issue
+unbound hybrid delegations.
 Classical (`"ed25519"`) certificates are ordinary classical entries
 and assess under the §7.9.2 gate in force. Unbound hybrid
 certificates are the legacy form and assess under §7.10.2, including
@@ -284,8 +284,11 @@ recorded attestation level; verification reports the level, it does
 not adjudicate the claim beyond its evidence.
 
 **Time.** `checkpoint_seal` events SHOULD carry §7.8 TIMESTAMP
-anchoring (an RFC 3161 token or a transparency-log receipt, stored
-with the artifact), so "when" rests on a third party. Ordering of
+anchoring — an ed25519 TSA countersignature per §7.8, or a
+transparency-log receipt, stored with the artifact (an RFC 3161
+token, where used, is obtained out-of-band: RFC 3161 as a network
+protocol is out of scope in v1.3) — so "when" rests on a third
+party. Ordering of
 events is established by the chain and the digests, not by clocks:
 as in §7.7, a verifier MUST NOT gate any verdict in this section on
 a clock reading.
@@ -312,11 +315,20 @@ receipt each report `trust_status` VALID, `signature_status` valid.
 
 **Case 40 — `delegation_task_state_tampered`.**
 Case 39's pair, with the task state B actually received altered
-after the certificate was issued, so the receipt's (or the segment's)
-`task_state_digest` no longer equals the certificate's.
-Expected: `chain_status` INVALID; the delegation link INVALID
-(check 2/4 failure); both documents' own signatures still verify —
-the failure is the mismatch, not the cryptography.
+after the certificate was issued. Two variants, each defined and
+executed independently:
+
+- **40a — receipt-digest mismatch.** The receipt's
+  `task_state_digest` no longer equals the certificate's.
+  Expected: `chain_status` INVALID; the delegation link INVALID
+  (check 2 failure); both documents' own signatures still verify —
+  the failure is the mismatch, not the cryptography.
+- **40b — segment-digest mismatch.** The receipt matches the
+  certificate, but B's first segment records a different
+  `task_state_digest` as its input.
+  Expected: `chain_status` INVALID; the delegation link INVALID
+  (check 4 failure); both documents' own signatures still verify —
+  the failure is the mismatch, not the cryptography.
 
 **Case 41 — `delegation_model_swap`.**
 Case 39's pair, with B's first segment recording a different model
@@ -354,6 +366,20 @@ keys. The consumer's pinning set names neither chain.
 Expected: `chain_status` UNVERIFIABLE; the foreign link
 UNVERIFIABLE (not INVALID); the domestic links report their own
 statuses.
+
+**Case 46 — `delegation_unbound_middle_link`.**
+Case 39's bound handoff opens the chain; mid-chain, B delegates to
+subagent C with the unbound hybrid construction
+(`"ed25519+ml-dsa-65"`), C's receipt over the same digests; after
+it, a bound hybrid segment from C matching that delegation. No
+consumer pin supplied. All components of all documents verify.
+Expected: `chain_status` UNBOUND; the middle delegation link
+UNBOUND, its certificate and receipt reporting `trust_status`
+UNBOUND with `signature_status` valid; the later bound link VALID
+per-link, its documents reporting `trust_status` VALID,
+`signature_status` valid — the §7.11.6 middle-link rule: the cap
+propagates, and the later bound link does not launder the chain
+back to VALID.
 
 ---
 
