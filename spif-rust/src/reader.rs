@@ -31,12 +31,21 @@ pub const MAX_REVOCATION_STATEMENTS: usize = 4096;
 /// pipelines where tamper-evidence against intentional substitution matters.
 pub struct SPIFReader {
     pub require_signature: bool,
+    /// When set, the CHECKSUM is verified as a *chained* checksum,
+    /// `SHA-256(prefix_hash || body)` instead of `SHA-256(body)`. This is
+    /// the resumed-stream construction (SPIF-STREAM-RESUME-CROSSSTREAM-001):
+    /// the checksum commits to the original stream's confirmed prefix,
+    /// identified by the resume token's `body_hash`. Mirrors spif-py's
+    /// `SPIFReader(checksum_prefix_hash=...)`; a reader without it fails
+    /// closed on resumed streams.
+    pub checksum_prefix_hash: Option<[u8; 32]>,
 }
 
 impl Default for SPIFReader {
     fn default() -> Self {
         Self {
             require_signature: false,
+            checksum_prefix_hash: None,
         }
     }
 }
@@ -50,7 +59,14 @@ impl SPIFReader {
     pub fn strict() -> Self {
         Self {
             require_signature: true,
+            checksum_prefix_hash: None,
         }
+    }
+
+    /// Verify the CHECKSUM as `SHA-256(prefix_hash || body)` (resumed streams).
+    pub fn with_checksum_prefix_hash(mut self, prefix_hash: [u8; 32]) -> Self {
+        self.checksum_prefix_hash = Some(prefix_hash);
+        self
     }
 
     pub fn read(&self, data: &[u8]) -> Result<SPIFDocument> {
@@ -359,6 +375,9 @@ impl SPIFReader {
                     let expected_checksum = payload;
                     let body = &data[0..current_pos];
                     let mut hasher = Sha256::new();
+                    if let Some(prefix) = &self.checksum_prefix_hash {
+                        hasher.update(prefix);
+                    }
                     hasher.update(body);
                     let actual_checksum = hasher.finalize();
                     if actual_checksum.as_slice() != expected_checksum {

@@ -18,6 +18,18 @@ struct FixtureEntry {
     filename: String,
     sha256: String,
     bytes: usize,
+    #[serde(default)]
+    features: serde_json::Value,
+}
+
+/// body_hash of a resume token (base64url of 4-byte seq || 32-byte hash).
+fn resume_body_hash(token: &str) -> [u8; 32] {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::URL_SAFE
+        .decode(token)
+        .expect("resume token must be base64url");
+    assert_eq!(raw.len(), 36, "resume token is 4 seq bytes + 32 hash bytes");
+    raw[4..].try_into().unwrap()
 }
 
 fn repo_root() -> PathBuf {
@@ -111,7 +123,22 @@ fn test_python_conformance_fixtures_roundtrip_in_rust() -> Result<()> {
             fixture.name
         );
 
-        let document = reader.read(&bytes)?;
+        // A resumed stream's CHECKSUM is chained to the resume token's
+        // body_hash (SPIF-STREAM-RESUME-CROSSSTREAM-001): a plain reader
+        // must fail closed, and a reader holding the token must verify.
+        let document = match fixture.features.get("resume_token").and_then(|t| t.as_str()) {
+            Some(token) => {
+                assert!(
+                    reader.read(&bytes).is_err(),
+                    "plain reader must fail closed on resumed fixture {}",
+                    fixture.name
+                );
+                SPIFReader::new()
+                    .with_checksum_prefix_hash(resume_body_hash(token))
+                    .read(&bytes)?
+            }
+            None => reader.read(&bytes)?,
+        };
         assert!(
             !document.payload.is_empty(),
             "fixture {} must decode to a non-empty payload",

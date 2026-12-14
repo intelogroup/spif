@@ -628,6 +628,7 @@ impl SPIFStreamReader {
                 let full = &self.buf[..payload_end];
                 let reader = SPIFReader {
                     require_signature: self.require_signature,
+                    checksum_prefix_hash: None,
                 };
                 match reader.read(full) {
                     Ok(doc) => {
