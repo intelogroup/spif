@@ -406,6 +406,24 @@ class SPIFReader:
         return cls(require_signature=True)
 
     def decode(self, data: bytes) -> SPIFDocument:
+        """Decode and validate a SPIF document.
+
+        Every malformed-input failure surfaces as a ``SPIFError`` subclass;
+        structurally valid CBOR with wrong-typed fields (which can carry a
+        correct checksum) is reported as ``SPIFFormatError`` rather than
+        leaking ``AttributeError``/``TypeError``.
+        """
+        try:
+            return self._decode(data)
+        except SPIFError:
+            raise
+        except (AttributeError, TypeError, KeyError, IndexError, ValueError,
+                OverflowError, RuntimeError, RecursionError, UnicodeError) as e:
+            raise SPIFFormatError(
+                f"Malformed document structure: {type(e).__name__}: {e}"
+            ) from e
+
+    def _decode(self, data: bytes) -> SPIFDocument:
         if not isinstance(data, (bytes, bytearray, memoryview)):
             raise SPIFMagicError(
                 f"decode() requires bytes-like input, got {type(data).__name__}"
