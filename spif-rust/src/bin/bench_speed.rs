@@ -1,4 +1,4 @@
-//! Fair performance benchmark for SPIF vs JSON/CBOR/MsgPack/BSON/XML/YAML/TOML.
+//! Fair performance benchmark for SPIF vs JSON/CBOR/MsgPack/BSON/XML/TOML.
 //!
 //! Previous version compared SPIF *typed* deserialization against JSON/CBOR
 //! *generic dynamic* deserialization — systematically undercounting alternatives
@@ -23,7 +23,7 @@ const REPS: u32 = 1000;
 // Typed structs for fair comparison
 // ---------------------------------------------------------------------------
 
-/// Mirror of SPIFDocument for JSON/MsgPack/XML/YAML/TOML typed deserialization.
+/// Mirror of SPIFDocument for JSON/MsgPack/XML/TOML typed deserialization.
 #[derive(Serialize, Deserialize)]
 struct TypedDocJson {
     #[serde(default)]
@@ -264,7 +264,7 @@ fn main() {
         let mut cbor_bytes = Vec::new();
         ciborium::ser::into_writer(&json_generic_val, &mut cbor_bytes).unwrap();
         let mp_bytes = rmp_serde::to_vec_named(&typed_doc).unwrap();
-        let bson_bytes = bson::to_vec(&typed_doc).unwrap();
+        let bson_bytes = bson::serialize_to_vec(&typed_doc).unwrap();
 
         // --- Text formats (AI configs, pipelines, API payloads) ---
         // JSONL: each payload node + each trace step as one JSON object per line.
@@ -285,8 +285,6 @@ fn main() {
 
         let xml_str = quick_xml::se::to_string(&typed_doc).unwrap();
         let xml_bytes = xml_str.as_bytes().to_vec();
-        let yaml_str = serde_yaml::to_string(&typed_doc).unwrap();
-        let yaml_bytes = yaml_str.as_bytes().to_vec();
         // TOML requires all keys to be strings and doesn't support null optionals at top level
         // without wrapping — use a table-friendly subset (no Option fields).
         // Owned Vecs required since Deserialize can't be derived on reference fields.
@@ -324,13 +322,12 @@ fn main() {
         let toml_bytes = toml_str.as_bytes().to_vec();
 
         println!(
-            "--- {} | SPIF={} B  JSON={} B  JSONL={} B  XML={} B  YAML={} B  TOML={} B  MsgPack={} B  BSON={} B ---",
+            "--- {} | SPIF={} B  JSON={} B  JSONL={} B  XML={} B  TOML={} B  MsgPack={} B  BSON={} B ---",
             label,
             spif_bytes.len(),
             json_typed_bytes.len(),
             jsonl_bytes.len(),
             xml_bytes.len(),
-            yaml_bytes.len(),
             toml_bytes.len(),
             mp_bytes.len(),
             bson_bytes.len(),
@@ -351,7 +348,7 @@ fn main() {
             let _ = rmp_serde::to_vec_named(&typed_doc).unwrap();
         });
         let enc_bson = bench(|| {
-            let _ = bson::to_vec(&typed_doc).unwrap();
+            let _ = bson::serialize_to_vec(&typed_doc).unwrap();
         });
         let enc_jsonl = bench(|| {
             let _: String = typed_doc
@@ -370,16 +367,13 @@ fn main() {
         let enc_xml = bench(|| {
             let _ = quick_xml::se::to_string(&typed_doc).unwrap();
         });
-        let enc_yaml = bench(|| {
-            let _ = serde_yaml::to_string(&typed_doc).unwrap();
-        });
         let enc_toml = bench(|| {
             let _ = toml::to_string(&toml_doc).unwrap();
         });
 
         println!(
-            "  ENCODE  SPIF={:6.1}μ  JSON(t)={:5.1}μ  JSONL={:5.1}μ  CBOR={:5.1}μ  MsgPack={:5.1}μ  BSON={:5.1}μ  XML={:6.1}μ  YAML={:6.1}μ  TOML={:6.1}μ",
-            enc_spif, enc_json_t, enc_jsonl, enc_cbor, enc_mp, enc_bson, enc_xml, enc_yaml, enc_toml
+            "  ENCODE  SPIF={:6.1}μ  JSON(t)={:5.1}μ  JSONL={:5.1}μ  CBOR={:5.1}μ  MsgPack={:5.1}μ  BSON={:5.1}μ  XML={:6.1}μ  TOML={:6.1}μ",
+            enc_spif, enc_json_t, enc_jsonl, enc_cbor, enc_mp, enc_bson, enc_xml, enc_toml
         );
 
         // Decode
@@ -397,7 +391,7 @@ fn main() {
             let _: TypedDocJson = rmp_serde::from_slice(&mp_bytes).unwrap();
         });
         let dec_bson = bench(|| {
-            let _: TypedDocJson = bson::from_slice(&bson_bytes).unwrap();
+            let _: TypedDocJson = bson::deserialize_from_slice(&bson_bytes).unwrap();
         });
         let dec_jsonl = bench(|| {
             for line in jsonl_str.split('\n') {
@@ -420,16 +414,13 @@ fn main() {
         let dec_xml = bench(|| {
             let _: TypedDocJson = quick_xml::de::from_str(&xml_str).unwrap();
         });
-        let dec_yaml = bench(|| {
-            let _: TypedDocJson = serde_yaml::from_str(&yaml_str).unwrap();
-        });
         let dec_toml = bench(|| {
             let _: TomlDoc = toml::from_str(&toml_str).unwrap();
         });
 
         println!(
-            "  DECODE  SPIF={:6.1}μ  JSON(t)={:5.1}μ  JSONL={:5.1}μ  CBOR={:5.1}μ  MsgPack={:5.1}μ  BSON={:5.1}μ  XML={:6.1}μ  YAML={:6.1}μ  TOML={:6.1}μ",
-            dec_spif, dec_json_t, dec_jsonl, dec_cbor, dec_mp, dec_bson, dec_xml, dec_yaml, dec_toml
+            "  DECODE  SPIF={:6.1}μ  JSON(t)={:5.1}μ  JSONL={:5.1}μ  CBOR={:5.1}μ  MsgPack={:5.1}μ  BSON={:5.1}μ  XML={:6.1}μ  TOML={:6.1}μ",
+            dec_spif, dec_json_t, dec_jsonl, dec_cbor, dec_mp, dec_bson, dec_xml, dec_toml
         );
 
         let verify_ms = bench_verification(&spif_bytes);
@@ -447,7 +438,6 @@ fn main() {
     println!("  MsgPack    — typed serde struct");
     println!("  BSON       — typed serde struct");
     println!("  XML        — typed serde struct (quick-xml)");
-    println!("  YAML       — typed serde struct (serde_yaml)");
     println!("  TOML       — typed, payload+trace only (no Option support at top level)");
     println!("  JSONL      — one JSON object per line (payload nodes + trace steps); real streaming use case");
 }

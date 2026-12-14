@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::env;
 use std::fs;
-use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -116,12 +115,20 @@ impl CRLClient {
 
     fn fetch_crl(&self, url: &str) -> Result<HashSet<String>> {
         println!("[INFO] Fetching CRL from {}", url);
-        let resp = ureq::get(url)
-            .set("User-Agent", "SPIF-Sidecar/1.1-Rust")
-            .timeout(Duration::from_secs(10))
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
+        let mut resp = agent
+            .get(url)
+            .header("User-Agent", "SPIF-Sidecar/1.1-Rust")
             .call()?;
-        
-        let content = resp.into_string()?;
+
+        let content = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_UPSTREAM_BODY)
+            .read_to_string()?;
         self.parse_crl(&content)
     }
 
@@ -555,6 +562,9 @@ fn system_time_ms() -> u64 {
 // HTTP Request Interception & Reverse Proxy Forwarding
 // ---------------------------------------------------------------------------
 
+/// Upper bound on upstream response bodies the sidecar will buffer (64 MiB).
+const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
+
 fn handle_proxy_request(
     upstream_url: &str,
     evaluator: &PolicyEvaluator,
@@ -564,43 +574,50 @@ fn handle_proxy_request(
     url.push_str(req.url());
 
     let method = req.method().as_str().to_string();
-    let mut ureq_req = ureq::request(&method, &url);
+    let mut builder = ureq::http::Request::builder()
+        .method(method.as_str())
+        .uri(url.as_str());
 
     for h in req.headers() {
         let name = h.field.as_str().as_str();
-        if name.to_lowercase() != "host" {
-            ureq_req = ureq_req.set(name, h.value.as_str());
+        if !name.eq_ignore_ascii_case("host") {
+            builder = builder.header(name, h.value.as_str());
         }
     }
 
     let mut req_body = Vec::new();
     req.as_reader().read_to_end(&mut req_body)?;
 
-    let upstream_res = if method == "POST" {
-        ureq_req.send_bytes(&req_body)
-    } else {
-        ureq_req.call()
-    };
+    // Non-2xx upstream statuses are relayed to the client, not treated as errors.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let upstream_res = builder
+        .body(req_body)
+        .map_err(|e| anyhow::anyhow!("bad upstream request: {e}"))
+        .and_then(|r| agent.run(r).map_err(anyhow::Error::from));
 
     match upstream_res {
-        Ok(resp) => {
-            let status = resp.status();
-            let headers: Vec<String> = resp.headers_names();
-            
+        Ok(mut resp) => {
+            let status = resp.status().as_u16();
             let mut response_headers = Vec::new();
             let mut x_spif = None;
-            for name in &headers {
-                if let Some(val) = resp.header(name) {
-                    if name.to_lowercase() == "x-spif" {
+            for (name, value) in resp.headers() {
+                if let Ok(val) = value.to_str() {
+                    if name.as_str().eq_ignore_ascii_case("x-spif") {
                         x_spif = Some(val.to_string());
                     }
-                    response_headers.push((name.clone(), val.to_string()));
+                    response_headers.push((name.as_str().to_string(), val.to_string()));
                 }
             }
 
-            let mut body_bytes = Vec::new();
-            let mut reader = resp.into_reader();
-            reader.read_to_end(&mut body_bytes)?;
+            let body_bytes = resp
+                .body_mut()
+                .with_config()
+                .limit(MAX_UPSTREAM_BODY)
+                .read_to_vec()?;
 
             if let Some(b64_spif) = x_spif {
                 if let Ok(raw_spif) = STANDARD.decode(b64_spif) {
@@ -618,15 +635,6 @@ fn handle_proxy_request(
                     client_resp = client_resp.with_header(h);
                 }
             }
-            req.respond(client_resp)?;
-        }
-        Err(ureq::Error::Status(status, resp)) => {
-            let mut body_bytes = Vec::new();
-            let mut reader = resp.into_reader();
-            reader.read_to_end(&mut body_bytes)?;
-
-            let client_resp = tiny_http::Response::from_data(body_bytes)
-                .with_status_code(status);
             req.respond(client_resp)?;
         }
         Err(e) => {

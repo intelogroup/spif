@@ -155,14 +155,21 @@ def _decode_signature_entry(s: dict, ctx: str) -> Signature:
 # CBOR tag resolution
 # ---------------------------------------------------------------------------
 
-def _tag_hook(decoder, tag: cbor2.CBORTag):
-    """Called by cbor2 during decode — resolves SPIF tags in a single pass."""
+def _tag_hook(*args):
+    """Called by cbor2 during decode — resolves SPIF tags in a single pass.
+
+    cbor2 5.x calls ``(decoder, tag)``; 6.x calls ``(tag, immutable)``. Pick
+    the CBORTag out of whichever position it arrives in.
+    """
+    tag = next(a for a in args if isinstance(a, cbor2.CBORTag))
     if tag.tag == TAG_DISTRIBUTION:
         return Distribution.from_dict(tag.value)
     if tag.tag == TAG_NODEREF:
         return NodeRef(tag.value)
     if tag.tag == TAG_EMBEDDING:
-        return tag.value
+        v = tag.value
+        # cbor2 6 yields tuples for arrays decoded in an immutable context.
+        return list(v) if isinstance(v, tuple) else v
     return tag  # unknown tag — return raw
 
 

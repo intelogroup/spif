@@ -2,6 +2,15 @@
 
 All notable changes to SPIF are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased — dependency overhaul]
+
+### Changed
+- **Python floor is now 3.11** (was 3.9). Required by current typer, fastmcp, hypothesis and google-genai; classifiers add 3.13.
+- **cbor2 6.x supported** (`cbor2>=6.3.0,<7`). The decode `tag_hook` accepts both the 5.x `(decoder, tag)` and 6.x `(tag, immutable)` call orders.
+- Optional extras raised to current majors: `anthropic>=2`, `openai>=3`, `google-genai>=3`, `fastmcp>=4`. These adapters are covered by mock-based tests only. Note fastmcp 4 returns 421 for foreign `Host`/`Origin` headers on loopback servers by default.
+- Rust: `sha2` 0.11 (removes a duplicate `digest` tree via ed25519-dalek 3), `base64` 0.23, `ureq` 3.6 (sidecar upstream bodies capped at 64 MiB; non-2xx upstream statuses are relayed), refreshed lockfile. Requires rustc 1.85+.
+- Rust: benchmark-only crates (`rmp-serde`, `rmpv`, `bson` 3, `quick-xml` 0.42, `toml` 1.2) are behind a `bench` feature; `bench_speed` needs `--features bench`. The YAML benchmark row was dropped (`serde_yaml` is archived).
+
 ## [1.4.3] - 2026-11-21
 
 A hardening release. No wire-format or spec change — the spec remains

@@ -1,0 +1,12 @@
+{
+  "cases": 2382,
+  "rejected_with_spiferror": 2382,
+  "verdicts_returned": 2382,
+  "exception_types": {
+    "spif.reader.SPIFMagicError": 18,
+    "spif.reader.SPIFChecksumError": 2293,
+    "spif.reader.SPIFVersionError": 1,
+    "spif.reader.SPIFFormatError": 70
+  },
+  "findings": []
+}
