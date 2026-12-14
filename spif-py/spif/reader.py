@@ -62,8 +62,12 @@ class SPIFFormatError(SPIFError):
 # CBOR tag resolution
 # ---------------------------------------------------------------------------
 
-def _tag_hook(decoder, tag: cbor2.CBORTag):
-    """Called by cbor2 during decode — resolves SPIF tags in a single pass."""
+def _tag_hook(*args):
+    """Called by cbor2 during decode — resolves SPIF tags in a single pass.
+
+    cbor2 5.x calls hook(decoder, tag); 6.x calls hook(tag, immutable).
+    """
+    tag = args[0] if isinstance(args[0], cbor2.CBORTag) else args[1]
     if tag.tag == TAG_DISTRIBUTION:
         return Distribution.from_dict(tag.value)
     if tag.tag == TAG_NODEREF:

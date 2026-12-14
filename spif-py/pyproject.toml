@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Semantic Provenance Inference Format — a binary file format for AI outputs with provenance, uncertainty, and signatures"
 readme = "README.md"
 license = {text = "Apache-2.0"}
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 authors = [
     {name = "Brainex", email = "hello@brainex.ai"},
 ]
@@ -18,18 +18,17 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: File Formats",
 ]
 dependencies = [
-    "cbor2>=5.9.0,<6",  # 6.x tag_hook regression breaks SPIF's CBOR decode (see reader.py's _tag_hook)
-    "typer>=0.12",
-    "cryptography>=50.0.0",
-    "msgpack>=1.2.1",
+    "cbor2>=6.3.0,<7",  # 6.x changed tag_hook to (tag, immutable); see reader.py's _tag_hook
+    "typer>=0.29",
+    "cryptography>=51.0.1",
+    "msgpack>=1.2.4",
 ]
 
 [project.optional-dependencies]
@@ -38,7 +37,7 @@ anthropic = ["anthropic>=0.36"]
 openai = ["openai>=1.45"]
 gemini = ["google-generativeai>=0.8"]
 mcp = ["anthropic>=0.36", "fastmcp>=2.0"]
-dev = ["pytest>=8", "pytest-cov", "hypothesis>=6"]
+dev = ["pytest>=9", "pytest-cov>=7", "hypothesis>=6.173"]
 
 [project.scripts]
 spif = "spif.cli:app"
