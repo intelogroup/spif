@@ -23,7 +23,6 @@ sha2 = "0.11"
 hex = "0.4"
 anyhow = "1.0"
 base64 = "0.23"
-chrono = { version = "0.4", features = ["serde"] }
 byteorder = "1.5"
 ed25519-dalek = "3.0"
 flate2 = "1.0"
