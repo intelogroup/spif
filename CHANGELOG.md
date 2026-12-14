@@ -2,6 +2,15 @@
 
 All notable changes to SPIF are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased — dependency overhaul]
+
+### Changed
+- **Python floor is now 3.11** (was 3.9). Required by current typer, fastmcp, hypothesis and google-genai; classifiers add 3.13.
+- **cbor2 6.x supported** (`cbor2>=6.3.0,<7`). The decode `tag_hook` accepts both the 5.x `(decoder, tag)` and 6.x `(tag, immutable)` call orders.
+- Optional extras raised to current majors: `anthropic>=2`, `openai>=3`, `google-genai>=3`, `fastmcp>=4`. These adapters are covered by mock-based tests only. Note fastmcp 4 returns 421 for foreign `Host`/`Origin` headers on loopback servers by default.
+- Rust: `sha2` 0.11 (removes a duplicate `digest` tree via ed25519-dalek 3), `base64` 0.23, `ureq` 3.6 (sidecar upstream bodies capped at 64 MiB; non-2xx upstream statuses are relayed), refreshed lockfile. Requires rustc 1.85+.
+- Rust: benchmark-only crates (`rmp-serde`, `rmpv`, `bson` 3, `quick-xml` 0.42, `toml` 1.2) are behind a `bench` feature; `bench_speed` needs `--features bench`. The YAML benchmark row was dropped (`serde_yaml` is archived).
+
 ## [1.4.3] - 2026-11-21
 
 A hardening release. No wire-format or spec change — the spec remains
@@ -218,17 +227,7 @@ The "world-ready" trust-layer release. Spec v1.3 (docs/SPEC.md §6.12–§6.13, 
 
 ## [Unreleased]
 
-### Changed
-- **Python floor is now 3.11** (was 3.9). Required by current typer, fastmcp, hypothesis and google-genai; classifiers add 3.13.
-- **cbor2 6.x supported** (`cbor2>=6.3.0,<7`). The decode `tag_hook` accepts both the 5.x `(decoder, tag)` and 6.x `(tag, immutable)` call orders.
-- Decoding now passes `strict_hashable_types=True`, rejecting CBOR maps whose keys are not text or byte strings (GHSA-p6xp-9h6j-r278 class).
-- Optional extras raised to current majors: `anthropic>=2`, `openai>=3`, `google-genai>=3`, `fastmcp>=4`. These adapters are covered by mock-based tests only. Note fastmcp 4 returns 421 for foreign `Host`/`Origin` headers on loopback servers by default.
-- Rust: `sha2` 0.11 (removes a duplicate `digest` tree via ed25519-dalek 3), `base64` 0.23, `ureq` 3.6 (sidecar upstream bodies capped at 64 MiB; non-2xx upstream statuses are relayed), refreshed lockfile. Requires rustc 1.85+.
-- Rust: benchmark-only crates (`rmp-serde`, `rmpv`, `bson` 3, `quick-xml` 0.42, `toml` 1.2) are behind a `bench` feature; `bench_speed` needs `--features bench`. The YAML benchmark row was dropped (`serde_yaml` is archived).
-
 ### Fixed
-- Reader parity hardening (found by differential fuzzing of re-sealed documents): `SPIFReader.decode()` now raises `SPIFFormatError` (not raw `AttributeError`/`TypeError`) for malformed-but-checksummed documents, and requires the spec-mandatory fields `PROVENANCE.source_model`, `PROVENANCE.timestamp_ms`, `TASK.task_id` and `SIGNATURE.{signature,algorithm,signer}` instead of silently defaulting them. spif-rust now rejects a malformed HEADER chunk, non-text/bytes CBOR map keys, and CBOR tags other than 1000–1002, matching spif-py.
-- Removed the unmaintained `chrono` dependency from spif-rust (RUSTSEC-2026-0543); `cargo deny check` is clean.
 - `SPIFKeyStore.verify()` now rejects non-ed25519-labeled signatures, matching `SPIFReader.strict()` — closed an asymmetric-trust gap where a mislabeled signature could pass keystore verification while failing strict reader verification.
 - `rotate_key()` now requires a counter-signature from the new key (`new_key_proof`); added `verify_rotation()` to check both signatures against a tamper-bound payload. Closes a gap where a rotation record could name an attacker-controlled successor with no proof of consent.
 - `nan` alternative weights are now rejected explicitly (writer and reader) instead of silently bypassing the `normalized=True` sum check (`abs(total - 1.0) > 0.01` is always `False` for `nan`).
