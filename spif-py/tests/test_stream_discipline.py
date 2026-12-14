@@ -30,7 +30,7 @@ from spif import SPIFDocument, Node, Distribution
 from spif.format import (
     CHUNK_PARTIAL_TEXT, CHUNK_PAYLOAD, CHUNK_CHECKSUM, CHUNK_STREAM_RESUME,
 )
-from spif.reader import SPIFReader, _assert_unambiguous_cbor
+from spif.reader import SPIFReader, SPIFChecksumError, _assert_unambiguous_cbor
 from spif.streaming import (
     SPIFStreamWriter, SPIFStreamReader, iter_events,
     verify_resume_token, _make_resume_token, _parse_resume_token,
@@ -75,7 +75,13 @@ def test_control_genuine_resume_verifies():
     ev = list(iter_events(data, resume_token=token))
     assert any(e.type == "resumed" for e in ev)
     assert any(e.type == "verified" for e in ev)
-    SPIFReader().decode(data)
+    # New contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, 2026-12-13): the
+    # resumed stream's CHECKSUM is chained to the token's body_hash, so
+    # a plain SPIFReader fails closed on it — standalone readability of
+    # resumed streams was dropped by design.  (This line previously
+    # asserted the old contract by decoding the resumed stream plainly.)
+    with pytest.raises(SPIFChecksumError):
+        SPIFReader().decode(data)
 
 
 def test_forged_token_random_hash_rejected():

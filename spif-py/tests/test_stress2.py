@@ -33,7 +33,9 @@ from spif import (
 )
 from spif.format import MAGIC, CHUNK_CHECKSUM, NODE_TOOL_CALL, NODE_TOOL_RESULT
 from spif.reader import SPIFChecksumError, SPIFFormatError
-from spif.streaming import SPIFStreamWriter, SPIFStreamReader, iter_events
+from spif.streaming import (
+    SPIFStreamWriter, SPIFStreamReader, iter_events, _parse_resume_token,
+)
 from spif.types import Delta, NodeRef, Signature
 
 
@@ -415,7 +417,13 @@ class TestConcurrentStreamResume:
                 parts.append(w2.commit(doc))
                 data = b"".join(parts)
 
-                restored = SPIFReader().decode(data)
+                # New contract (SPIF-STREAM-RESUME-CROSSSTREAM-001):
+                # a resumed stream's CHECKSUM is chained to the token's
+                # body_hash — decode with the token's hash as the chain
+                # prefix (a plain decode fails closed by design).
+                _, body_hash = _parse_resume_token(token)
+                restored = SPIFReader(
+                    checksum_prefix_hash=body_hash).decode(data)
                 with lock:
                     results.append(restored.payload[0].id)
             except Exception as exc:

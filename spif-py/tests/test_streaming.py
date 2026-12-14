@@ -495,29 +495,54 @@ class TestStreamResume:
         chunk = writer.partial_text("new")
         assert len(chunk) > 0
 
-    def test_resumed_stream_is_valid_spif(self):
-        """A resumed stream (with all tokens replayed) must produce a valid SPIF doc."""
-        tokens = ["The ", "quick ", "brown ", "fox."]
+    def test_resumed_stream_is_not_standalone_readable(self):
+        """New contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, Jim's call
+        2026-12-13): a resumed stream's CHECKSUM is chained to the
+        resume token's body_hash, so a plain SPIFReader fails closed on
+        it; only a reader holding the consumer's token verifies it.
+
+        Replaces test_resumed_stream_is_valid_spif, which asserted the
+        dropped standalone-readability contract.  Fixture note: partials
+        name the payload node ("n1") and reconstruct its value, so the
+        stream reader's partial/payload binding is satisfied and the
+        checksum chain alone decides the verdicts below.
+        """
+        tokens = ["The sky ", "is ", "blue."]
         doc = _minimal_doc()
 
         # First stream: 2 tokens, then drop
         writer1 = SPIFStreamWriter()
         writer1.open()
-        writer1.partial_text(tokens[0])
-        writer1.partial_text(tokens[1])
+        writer1.partial_text(tokens[0], node_id="n1")
+        writer1.partial_text(tokens[1], node_id="n1")
         resume_token = writer1.resume_token()
 
         # Second stream: resume from seq=2, replay all tokens (writer skips 0,1)
         writer2 = SPIFStreamWriter(resume_from=resume_token)
         parts = [writer2.open()]
         for tok in tokens:
-            chunk = writer2.partial_text(tok)
+            chunk = writer2.partial_text(tok, node_id="n1")
             if chunk:  # may be empty for already-confirmed tokens
                 parts.append(chunk)
         parts.append(writer2.commit(doc))
         resumed_bytes = b"".join(parts)
 
-        restored = SPIFReader().decode(resumed_bytes)
+        # Standalone readability is gone by design: fail closed.
+        with pytest.raises(SPIFChecksumError):
+            SPIFReader().decode(resumed_bytes)
+
+        # The token-holding stream reader verifies the chained checksum.
+        events = list(iter_events(resumed_bytes, resume_token=resume_token))
+        verified = [e for e in events if e.type == "verified"]
+        assert len(verified) == 1
+        assert verified[0].document.payload[0].id == "n1"
+        assert verified[0].document.payload[0].value == "The sky is blue."
+
+        # A document reader given the token's body_hash explicitly (the
+        # streaming commit path's construction) also verifies it.
+        from spif.streaming import _parse_resume_token
+        _, body_hash = _parse_resume_token(resume_token)
+        restored = SPIFReader(checksum_prefix_hash=body_hash).decode(resumed_bytes)
         assert restored.payload[0].id == "n1"
 
     def test_stream_reader_fires_resumed_event(self):
@@ -573,6 +598,127 @@ class TestStreamResume:
     def test_invalid_resume_token_raises_on_construction(self):
         with pytest.raises(ValueError):
             SPIFStreamWriter(resume_from="not-a-valid-token!!!")
+
+
+class TestCrossStreamResumeBinding:
+    """SPIF-STREAM-RESUME-CROSSSTREAM-001 (2026-12-13): a resume token
+    binds the continuation to the stream it was issued for.
+
+    Converted from the adversarial loop probe
+    (evidence/2026-12-13-1922/spif/streamTransplantProbe.py): the
+    controls and the genuine-resume leg are the probe's own, fed in
+    7-byte pieces exactly as the probe feeds them.  The cross-stream
+    leg is converted in its claim-transplant form — stream B built
+    under B's own token, with A's (seq, body_hash) claim transplanted
+    into its STREAM_RESUME chunk and the trailer CHECKSUM recomputed
+    in the plain form over the transplanted bytes (the strongest
+    claim transplant the pre-chain reader accepted) — which the
+    chained checksum rejects because the reader verifies the chain
+    against its OWN token's body_hash, never the chunk's claim.
+    """
+
+    A_TOK = ["The sky ", "is blue."]
+    A_VAL = "The sky is blue."
+    B_TOK = ["Forged ", "payload wins."]
+    B_VAL = "Forged payload wins."
+
+    @staticmethod
+    def _doc(value):
+        return SPIFDocument(payload=[Node(id="n1", type="fact", value=value,
+            confidence=Distribution(mean=0.97, var=0.01, shape="point",
+                                    semantics="factual_accuracy"))],
+            provenance=None, semantic=None, trace=[], trace_method="post-hoc",
+            alternatives=[], delta=None, signature=None, signatures=[])
+
+    @staticmethod
+    def _stream(tokens, value, resume_from=None):
+        w = SPIFStreamWriter(resume_from=resume_from)
+        parts = [w.open()]
+        for t in tokens:
+            c = w.partial_text(t, node_id="n1")
+            if c:
+                parts.append(c)
+        parts.append(w.commit(TestCrossStreamResumeBinding._doc(value)))
+        return b"".join(parts)
+
+    @staticmethod
+    def _feed(data, **kw):
+        r = SPIFStreamReader(**kw)
+        evs = []
+        for i in range(0, len(data), 7):  # odd feed boundaries, as the probe
+            evs += r.feed(data[i:i + 7])
+        return evs
+
+    @staticmethod
+    def _token(tokens):
+        w = SPIFStreamWriter()
+        w.open()
+        w.partial_text(tokens[0], node_id="n1")
+        return w.resume_token()
+
+    def test_control_stream_a_verifies(self):
+        evs = self._feed(self._stream(self.A_TOK, self.A_VAL))
+        vers = [e for e in evs if e.type == "verified"]
+        assert len(vers) == 1
+        assert vers[0].document.payload[0].value == self.A_VAL
+
+    def test_control_stream_b_verifies(self):
+        evs = self._feed(self._stream(self.B_TOK, self.B_VAL))
+        vers = [e for e in evs if e.type == "verified"]
+        assert len(vers) == 1
+        assert vers[0].document.payload[0].value == self.B_VAL
+
+    def test_genuine_resume_of_a_verifies(self):
+        token_a = self._token(self.A_TOK)
+        evs = self._feed(self._stream(self.A_TOK, self.A_VAL,
+                                      resume_from=token_a),
+                         resume_token=token_a)
+        vers = [e for e in evs if e.type == "verified"]
+        assert len(vers) == 1
+        assert vers[0].document.payload[0].value == self.A_VAL
+
+    def test_cross_stream_claim_transplant_does_not_verify(self):
+        import hashlib
+        import struct
+        from spif.format import CHUNK_CHECKSUM, CHUNK_STREAM_RESUME
+        from spif.reader import _cbor_load
+        from spif.streaming import _parse_resume_token
+        from spif.writer import _chunk, _raw_chunk
+
+        token_a = self._token(self.A_TOK)
+        token_b = self._token(self.B_TOK)
+        _, hash_a = _parse_resume_token(token_a)
+        data_b = self._stream(self.B_TOK, self.B_VAL, resume_from=token_b)
+
+        # Transplant A's claim into B's STREAM_RESUME chunk, then
+        # recompute the trailer CHECKSUM in the plain (pre-chain) form
+        # over the transplanted bytes — an unkeyed checksum offers no
+        # resistance to recomputation, and this is the strongest form
+        # of the transplant: every check the old reader ran (claim
+        # match, plain checksum, suffix binding) passes on it.  The
+        # chained checksum must be what refuses it now.
+        pos = len(MAGIC) + 2
+        body_parts = [data_b[:pos]]
+        while pos + 5 <= len(data_b):
+            ct = data_b[pos]
+            ln = struct.unpack_from(">I", data_b, pos + 1)[0]
+            raw = data_b[pos:pos + 5 + ln]
+            if ct == CHUNK_STREAM_RESUME:
+                d = _cbor_load(raw[5:], "STREAM_RESUME")
+                raw = _chunk(CHUNK_STREAM_RESUME,
+                             {"seq": d["seq"], "body_hash": hash_a},
+                             fast=True)
+            if ct != CHUNK_CHECKSUM:
+                body_parts.append(raw)
+            pos += 5 + ln
+        body = b"".join(body_parts)
+        forged = body + _raw_chunk(
+            CHUNK_CHECKSUM, hashlib.sha256(body).digest())
+
+        evs = self._feed(forged, resume_token=token_a)
+        assert any(e.type == "resumed" for e in evs)  # claim was accepted
+        assert not any(e.type == "verified" for e in evs)
+        assert any(e.type == "error" for e in evs)
 
 
 class TestStreamDecoderOrderingGaps:
