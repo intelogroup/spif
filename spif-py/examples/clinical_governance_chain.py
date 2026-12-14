@@ -198,7 +198,10 @@ def _decision_with_reason(
 def main() -> int:
     """Run a concise, synthetic stakeholder walkthrough."""
     chain, keystore = build_synthetic_chain()
-    results = verify_chain(chain, keystore)
+    # This walkthrough signs classically, so it selects the classical
+    # gate explicitly (§7.9.6): under the default PQ-required policy
+    # these ed25519-only events would be refused as "pq_required".
+    results = verify_chain(chain, keystore, require_pq=False)
     summary = summarize_chain(results)
 
     print("Clinical governance synthetic chain")
@@ -217,7 +220,9 @@ def main() -> int:
 
     unknown_signer = ACTORS["Decision"]
     keystore.remove_key(unknown_signer)
-    unknown = _decision_with_reason(verify_chain(chain, keystore), "unknown_signer")
+    unknown = _decision_with_reason(
+        verify_chain(chain, keystore, require_pq=False), "unknown_signer"
+    )
     print(
         "Trust failure: "
         f"unknown signer={unknown.signer_id if unknown else unknown_signer} "
@@ -228,7 +233,8 @@ def main() -> int:
     reviewer_id = ACTORS["Review"]
     revoked_keystore.revoke(reviewer_id, revoked_at_ms=1_700_000_000_007)
     revoked = _decision_with_reason(
-        verify_chain(revoked_chain, revoked_keystore), "revoked_signer"
+        verify_chain(revoked_chain, revoked_keystore, require_pq=False),
+        "revoked_signer",
     )
     print(
         "Trust failure: "

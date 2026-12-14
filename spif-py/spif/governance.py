@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -140,14 +141,13 @@ def event_from_document(doc: SPIFDocument) -> GovernanceEvent:
     return GovernanceEvent.from_node(doc.payload[0])
 
 
-def sign_event(
+def _bind_event_document(
     event: GovernanceEvent,
-    private_key: Any,
     signer_id: str,
     *,
     nonce: str = "",
-) -> bytes:
-    """Sign one governance event with its actor's key.
+) -> SPIFDocument:
+    """Build the event document with its signer binding claims.
 
     The signer ID and required event role are placed in signed document data,
     alongside the event type and parent IDs already represented by the event
@@ -162,7 +162,56 @@ def sign_event(
     doc = build_event_document(event, nonce=nonce)
     doc.payload[0].value["signer_id"] = signer_id
     doc.signer_roles = {signer_id: EVENT_ROLE_BY_TYPE[event.event_type]}
+    return doc
+
+
+def sign_event(
+    event: GovernanceEvent,
+    private_key: Any,
+    signer_id: str,
+    *,
+    nonce: str = "",
+) -> bytes:
+    """Sign one governance event with its actor's classical ed25519 key.
+
+    This is the legacy writer: it emits an ``"ed25519"`` signature
+    entry. Under the default verification gate (the §7.9.2 PQ-required
+    policy, applied to governance by §7.9.6) such an event is refused;
+    it verifies only under an explicit gate selection. New deployments
+    should use :func:`sign_event_hybrid`.
+    """
+    doc = _bind_event_document(event, signer_id, nonce=nonce)
     return sign_document(doc, private_key, signer_id)
+
+
+def sign_event_hybrid(
+    event: GovernanceEvent,
+    ed25519_private_key: Any,
+    ml_dsa_secret_key: bytes,
+    ml_dsa_public_key: bytes,
+    signer_id: str,
+    *,
+    nonce: str = "",
+) -> bytes:
+    """Sign one governance event with its actor's hybrid key (§7.9.6).
+
+    Mirrors :func:`spif.pq_hybrid.sign_document_hybrid`: both signature
+    components cover the same signing body, and the entry is emitted
+    under the actor's registered signer id — the keystore resolves the
+    signer's hybrid public keys from its ``<id>.hyb`` entry (§7.9.3),
+    so governance events keep their short actor ids instead of the
+    §7.9.1 self-describing form.
+    """
+    from .pq_hybrid import sign_document_hybrid
+
+    doc = _bind_event_document(event, signer_id, nonce=nonce)
+    return sign_document_hybrid(
+        doc,
+        ed25519_private_key,
+        ml_dsa_secret_key,
+        ml_dsa_public_key,
+        signer_id=signer_id,
+    )
 
 
 def _trust_fields(doc: SPIFDocument) -> tuple[str, str, str]:
@@ -190,11 +239,46 @@ def _decision(
     return TrustDecision(event_id, signer_id, event_type, valid, reason)
 
 
+def _pin_known_keys(
+    keystore: SPIFKeyStore,
+    signer_ids: Iterable[str | None],
+) -> dict[str, str]:
+    """Provision the document pin matcher with keystore material.
+
+    Returns the ``known_keys`` map :func:`spif.pq_hybrid.signer_matches_pin`
+    resolves, built from this keystore's registered entries in the
+    §7.9.1 base64 form: a hybrid entry contributes
+    base64(ed25519 ‖ ML-DSA-65), a classical entry base64(ed25519).
+    Ids with no registered material are omitted — the matcher then
+    falls back to the id's own self-describing form, exactly as on
+    the document surfaces.
+    """
+    import base64
+
+    known: dict[str, str] = {}
+    for signer_id in signer_ids:
+        if not isinstance(signer_id, str) or not signer_id or signer_id in known:
+            continue
+        hybrid = keystore.get_hybrid_key(signer_id)
+        if hybrid is not None:
+            known[signer_id] = base64.b64encode(hybrid[0] + hybrid[1]).decode("ascii")
+            continue
+        try:
+            classical = keystore.get_key(signer_id)
+        except SPIFSignatureError:
+            classical = None
+        if classical is not None:
+            known[signer_id] = base64.b64encode(classical).decode("ascii")
+    return known
+
+
 def verify_event(
     data: bytes,
     keystore: SPIFKeyStore,
     *,
     expected_signer: str | None = None,
+    expected_signers: Iterable[str] | None = None,
+    require_pq: bool | None = None,
 ) -> TrustDecision:
     """Verify a signed governance event against a registered actor key.
 
@@ -203,6 +287,28 @@ def verify_event(
     event identifiers whenever they are available. For a known signer, the
     raw signature is verified before revocation or any event profile claim is
     interpreted.
+
+    ``require_pq`` is the §7.9.2 gate, applied to governance by §7.9.6,
+    with the same tri-state semantics as the document surfaces:
+    ``None`` (the default) is the PQ-required policy — a genuine
+    classical-only (``"ed25519"``) event is refused with reason
+    ``"pq_required"`` (a bad signature is still ``"invalid_signature"``);
+    ``True`` is the §7.9.2 gate (a classical entry is verified
+    classically); ``False`` is the explicit classical opt-out,
+    preserving the pre-§7.9.6 behaviour. Hybrid entries are verified
+    strictly — both components — under every gate setting: the
+    keystore verifier has no gate modes (§7.9.3).
+
+    ``expected_signer`` / ``expected_signers`` are the §7.9.2 consumer
+    pins, with the document API's identity rule
+    (:func:`spif.pq_hybrid.signer_matches_pin`): a pin matches the
+    attesting signer by id or by resolved key material — for a hybrid
+    signer the material of BOTH components, provisioned from this
+    keystore's registered entries. ``expected_signers`` is the set
+    form: a governance event has exactly one attesting entry, so the
+    pinned set must contain exactly that signer. When both pins are
+    supplied, BOTH are enforced. A pin failure is reported with reason
+    ``"expected_signer_mismatch"``.
     """
     doc = SPIFReader().decode(data)
 
@@ -213,7 +319,10 @@ def verify_event(
     signature_signer = doc.signature.signer
     if not isinstance(signature_signer, str) or not signature_signer:
         return TrustDecision(event_id, signer_id, event_type, False, "missing_signer_binding")
-    if not keystore.has_key(signature_signer):
+    if not (
+        keystore.has_key(signature_signer)
+        or keystore.has_hybrid_key(signature_signer)
+    ):
         return TrustDecision(event_id, signature_signer, event_type, False, "unknown_signer")
 
     try:
@@ -222,6 +331,16 @@ def verify_event(
         return TrustDecision(event_id, signature_signer, event_type, False, "revoked_signer")
     except SPIFSignatureError:
         return TrustDecision(event_id, signature_signer, event_type, False, "invalid_signature")
+
+    if doc.signature.algorithm == "ed25519" and require_pq is None:
+        # Default gate = the §7.9.2 PQ-required policy (§7.9.6): the
+        # classical signature above verified, but a classical-only
+        # governance event does not satisfy the policy. (A bad
+        # signature never reaches here — keystore.verify raised and
+        # it was reported invalid_signature, as §7.9.2 requires.)
+        return TrustDecision(
+            event_id, signature_signer, event_type, False, "pq_required"
+        )
 
     try:
         event = event_from_document(doc)
@@ -234,8 +353,33 @@ def verify_event(
         return TrustDecision(event_id, signer_id, event_type, False, "signer_mismatch")
     if event.actor != signer_id:
         return TrustDecision(event_id, signer_id, event_type, False, "actor_signer_mismatch")
-    if expected_signer is not None and signer_id != expected_signer:
-        return TrustDecision(event_id, signer_id, event_type, False, "expected_signer_mismatch")
+    if expected_signer is not None or expected_signers is not None:
+        from .pq_hybrid import signer_matches_pin
+
+        pin_ids: list[str | None] = [expected_signer]
+        if expected_signers is not None:
+            pin_ids.extend(expected_signers)
+        known_keys = _pin_known_keys(keystore, [signature_signer, *pin_ids])
+        algorithm = doc.signature.algorithm
+        if expected_signer is not None and not signer_matches_pin(
+            algorithm, signature_signer, expected_signer, known_keys
+        ):
+            return TrustDecision(
+                event_id, signer_id, event_type, False, "expected_signer_mismatch"
+            )
+        if expected_signers is not None:
+            # Set pin, exact-set equality (§7.9.2): a governance event
+            # has exactly one attesting entry, so the pinned set must
+            # contain exactly that signer — a subset, superset, or
+            # disjoint pin is a mismatch.
+            pins = list(dict.fromkeys(expected_signers))
+            if len(pins) != 1 or not signer_matches_pin(
+                algorithm, signature_signer, pins[0], known_keys
+            ):
+                return TrustDecision(
+                    event_id, signer_id, event_type, False,
+                    "expected_signer_mismatch",
+                )
 
     if doc.provenance is None:
         return TrustDecision(event_id, signer_id, event_type, False, "missing_provenance")
@@ -263,13 +407,27 @@ def verify_event(
 def verify_chain(
     events: list[bytes],
     keystore: SPIFKeyStore,
+    *,
+    expected_signer: str | None = None,
+    expected_signers: Iterable[str] | None = None,
+    require_pq: bool | None = None,
 ) -> list[TrustDecision]:
-    """Verify event signatures and enforce clinical-governance topology."""
+    """Verify event signatures and enforce clinical-governance topology.
+
+    The §7.9.2 gate and consumer pins are applied to every event
+    exactly as in :func:`verify_event` (§7.9.6).
+    """
     decisions: list[TrustDecision] = []
     verified_events: dict[str, GovernanceEvent] = {}
 
     for data in events:
-        decision = verify_event(data, keystore)
+        decision = verify_event(
+            data,
+            keystore,
+            expected_signer=expected_signer,
+            expected_signers=expected_signers,
+            require_pq=require_pq,
+        )
         if decision.valid:
             doc = SPIFReader().decode(data)
             event = event_from_document(doc)
@@ -341,6 +499,7 @@ __all__ = [
     "build_event_document",
     "event_from_document",
     "sign_event",
+    "sign_event_hybrid",
     "verify_event",
     "verify_chain",
 ]

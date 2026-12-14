@@ -15,6 +15,8 @@ from .types import (
     Signature,
     SPIFDocument,
     TaskInfo,
+    RevocationStatement,
+    TimestampAnchor,
 )
 from .writer import SPIFWriter, compute_content_id
 from .keystore import SPIFKeyStore, verify_with_keystore
@@ -42,6 +44,21 @@ from .crypto import (
     export_pem_private_key,
     export_pem_public_key,
 )
+from .trust import (
+    VerificationReport,
+    ReferenceResolution,
+    verify_artifact,
+    create_revocation,
+    create_revocation_hybrid,
+    attach_revocations,
+    extract_revocations,
+    save_revocation_list,
+    load_revocation_statements,
+    create_timestamp_anchor,
+    attach_timestamp,
+    extract_timestamp,
+    artifact_digest,
+)
 from .eu_ai_act import DeployerOutput, build_deployer_output
 from .governance import (
     EVENT_TYPES,
@@ -51,14 +68,40 @@ from .governance import (
     build_event_document,
     event_from_document,
     sign_event,
+    sign_event_hybrid,
     verify_event,
     verify_chain,
+)
+from .provenance import (
+    PROFILE_NAME as PROVENANCE_PROFILE_NAME,
+    AgentKey,
+    Certificate,
+    ProvenanceEvent,
+    LinkReport,
+    AnchorReport,
+    ChainReport,
+    build_event_document as build_provenance_event_document,
+    event_from_document as provenance_event_from_document,
+    sign_event as sign_provenance_event,
+    issue_certificate,
+    verify_certificate,
+    issue_delegation,
+    sign_receipt,
+    anchor_checkpoint_seal,
+    task_state_digest,
+    verify_chain as verify_provenance_chain,
 )
 
 __all__ = [
     "Distribution", "NodeRef", "Node", "TraceStep",
     "Provenance", "SemanticLayer", "Alternative", "Delta", "Signature", "SPIFDocument",
-    "TaskInfo",
+    "TaskInfo", "RevocationStatement", "TimestampAnchor",
+    "VerificationReport", "ReferenceResolution", "verify_artifact",
+    "create_revocation", "create_revocation_hybrid",
+    "attach_revocations", "extract_revocations",
+    "save_revocation_list", "load_revocation_statements",
+    "create_timestamp_anchor", "attach_timestamp", "extract_timestamp",
+    "artifact_digest",
     "SPIFWriter", "SPIFReader", "SPIFRenderer", "compute_content_id",
     "SPIFKeyStore", "verify_with_keystore",
     "SPIFError", "SPIFMagicError", "SPIFVersionError",
@@ -76,5 +119,11 @@ __all__ = [
     "generate_key", "export_pem_private_key", "export_pem_public_key",
     "DeployerOutput", "build_deployer_output",
     "EVENT_TYPES", "EVENT_ROLE_BY_TYPE", "GovernanceEvent", "TrustDecision",
-    "build_event_document", "event_from_document", "sign_event", "verify_event", "verify_chain",
+    "build_event_document", "event_from_document", "sign_event", "sign_event_hybrid", "verify_event", "verify_chain",
+    "PROVENANCE_PROFILE_NAME", "AgentKey", "Certificate", "ProvenanceEvent",
+    "LinkReport", "AnchorReport", "ChainReport", "build_provenance_event_document",
+    "provenance_event_from_document", "sign_provenance_event",
+    "issue_certificate", "verify_certificate", "issue_delegation",
+    "sign_receipt", "anchor_checkpoint_seal", "task_state_digest",
+    "verify_provenance_chain",
 ]

@@ -5,6 +5,9 @@ A keystore is a directory with the following layout::
 
     keystore/
         <key_id>.pub    — raw 32-byte ed25519 public key per signer
+        <key_id>.hyb    — hybrid public keys (SPEC §7.9): the raw
+                          concatenated ed25519 (32 B) + ML-DSA-65
+                          (1952 B) public keys of one hybrid signer
         revoked.json    — {"revoked": {"<key_id>": <revoked_at_ms>}}
         roles.json      — {"roles": {"<role>": ["<authorized_key_id>", ...]}}
         rotation.jsonl  — newline-delimited rotation records (from crypto.rotate_key)
@@ -34,10 +37,14 @@ import json
 import os
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Union
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 from cryptography.exceptions import InvalidSignature
 
 from .reader import (
@@ -51,6 +58,70 @@ from .types import SPIFDocument
 
 class SPIFRevokedSignerError(SPIFSignatureError):
     """A cryptographically valid signature belongs to a revoked signer."""
+
+
+def _require_str_id(value: object, what: str) -> str:
+    """Return value if it is a string id, else raise ValueError.
+
+    Every keystore entry point takes string key_ids / roles / signer
+    ids.  Before SPIF-KEYSTORE-ID-TYPE-001 nothing validated that: the
+    slugger's urllib.parse.quote accepts bytes, so add_key(b"alice")
+    silently registered the string identity 'alice'; revoke(123)
+    silently revoked signer '123' through JSON key coercion; and
+    int/None/list/dict ids escaped as bare TypeErrors from quote.
+    One check, applied at every entry point, refuses non-string ids
+    cleanly instead of coercing or crashing.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be a string, got {type(value).__name__}")
+    return value
+
+
+def _raw_key_bytes(material: object, what: str) -> bytes:
+    """Return raw bytes for key material handed to an add path.
+
+    Accepts an Ed25519PublicKey object or a bytes-like object.
+    Anything else (an int most dangerously: bytes(32) silently coerces
+    to a 32-byte all-zero key) is refused with ValueError instead of
+    being coerced into a stored entry (SPIF-KEYSTORE-ENTRY-SHAPE-001).
+    """
+    if isinstance(material, Ed25519PublicKey):
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        return material.public_bytes(Encoding.Raw, PublicFormat.Raw)
+    if isinstance(material, (bytes, bytearray, memoryview)):
+        return bytes(material)
+    raise ValueError(
+        f"{what} must be raw bytes or an Ed25519PublicKey, "
+        f"got {type(material).__name__}"
+    )
+
+
+@dataclass
+class HybridKeyMaterial:
+    """The private half of a hybrid signer identity (SPEC §7.9.3),
+    returned by :meth:`SPIFKeyStore.generate_hybrid_key`. The keystore
+    retains only the public components; the caller persists this
+    material (the ML-DSA secret key is 4032 raw bytes with no PEM or
+    mnemonic story in v1.4)."""
+
+    ed_private_key: Ed25519PrivateKey
+    ml_public_key: bytes
+    ml_secret_key: bytes
+
+    @property
+    def signer_id(self) -> str:
+        """The §7.9.1 self-describing signer id for this identity."""
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding,
+            PublicFormat,
+        )
+
+        from .pq_hybrid import hybrid_signer_id
+
+        ed_public = self.ed_private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        return hybrid_signer_id(ed_public, self.ml_public_key)
 
 
 class SPIFKeyStore:
@@ -92,40 +163,167 @@ class SPIFKeyStore:
             Raw 32-byte ed25519 public key bytes, or an ``Ed25519PublicKey``
             object from the ``cryptography`` library.
         """
-        if isinstance(public_key, Ed25519PublicKey):
-            from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-            raw = public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
-        else:
-            raw = bytes(public_key)
+        _require_str_id(key_id, "key_id")
+        raw = _raw_key_bytes(public_key, "public_key")
         if len(raw) != 32:
             raise ValueError(f"ed25519 public key must be 32 bytes, got {len(raw)}")
+        path = self._entry_path(key_id, ".pub")
+        if path is None:
+            # Same length guard the lookups use: without it a long
+            # key_id crashed registration with a bare OSError
+            # (SPIF-KEYSTORE-LONGID-001).
+            raise ValueError(
+                f"key_id is too long to store: its slugged filename "
+                f"would exceed the keystore length limit (key_id length "
+                f"{len(key_id)})"
+            )
+        path.write_bytes(raw)
+
+    def _entry_path(self, key_id: str, suffix: str) -> Path | None:
+        """Filesystem path for a key entry, or None when the slugged id
+        cannot name a file (a self-describing hybrid signer id is
+        ~2.6 KB of base64 — far beyond any filename limit — and can
+        never be a registered entry, so lookups must not touch the
+        filesystem with it)."""
+        _require_str_id(key_id, "key_id")
         slug = _key_slug(key_id)
-        (self._root / f"{slug}.pub").write_bytes(raw)
+        if len(slug) + len(suffix) > 240:
+            return None
+        return self._root / f"{slug}{suffix}"
 
     def get_key(self, key_id: str) -> bytes | None:
-        """Return the raw 32-byte public key for key_id, or None if not found."""
-        slug = _key_slug(key_id)
-        path = self._root / f"{slug}.pub"
-        if not path.exists():
+        """Return the raw 32-byte public key for key_id, or None if not found.
+
+        Raises SPIFSignatureError if the stored entry exists but is not
+        exactly 32 bytes: a truncated/planted .pub file is a malformed
+        entry, not a key (SPIF-KEYSTORE-ENTRY-SHAPE-001 — the same
+        length discipline get_hybrid_key already applies)."""
+        path = self._entry_path(key_id, ".pub")
+        if path is None or not path.exists():
             return None
-        return path.read_bytes()
+        raw = path.read_bytes()
+        if len(raw) != 32:
+            raise SPIFSignatureError(
+                f"Key entry for '{key_id}' in keystore at {self._root} is "
+                f"malformed: expected a 32-byte ed25519 public key, "
+                f"found {len(raw)} bytes"
+            )
+        return raw
 
     def has_key(self, key_id: str) -> bool:
         """Return True if a public key for key_id is registered."""
         return self.get_key(key_id) is not None
 
     def remove_key(self, key_id: str) -> bool:
-        """Remove the public key for key_id.  Returns True if it existed."""
-        slug = _key_slug(key_id)
-        path = self._root / f"{slug}.pub"
-        if path.exists():
-            path.unlink()
-            return True
-        return False
+        """Remove the public key(s) for key_id (classical and hybrid
+        entries).  Returns True if any existed."""
+        removed = False
+        for suffix in (".pub", ".hyb"):
+            path = self._entry_path(key_id, suffix)
+            if path is not None and path.exists():
+                path.unlink()
+                removed = True
+        return removed
 
     def list_keys(self) -> list[str]:
         """Return a list of registered key IDs (unslugged names not preserved)."""
-        return [p.stem for p in sorted(self._root.glob("*.pub"))]
+        stems = {p.stem for p in self._root.glob("*.pub")}
+        stems |= {p.stem for p in self._root.glob("*.hyb")}
+        return sorted(stems)
+
+    # ------------------------------------------------------------------
+    # Hybrid keys (SPEC §7.9) — one signer identity, two components.
+    # The public halves are stored together in a single ``<id>.hyb``
+    # file (raw ed25519 ‖ ML-DSA-65 public keys); revocation and role
+    # authorization key off the same signer id as classical keys, so a
+    # hybrid identity is revoked whole (§7.9.3).
+    # ------------------------------------------------------------------
+
+    def add_hybrid_key(
+        self,
+        key_id: str,
+        ed_public_key: bytes | Ed25519PublicKey,
+        ml_public_key: bytes,
+    ) -> None:
+        """
+        Register a hybrid signer's public keys under the given key_id.
+
+        Parameters
+        ----------
+        key_id :
+            A stable identifier for the signer (URL, email, short name).
+            Stored as ``<key_id_slug>.hyb`` — special chars are URL-encoded.
+        ed_public_key :
+            Raw 32-byte ed25519 public key bytes, or an
+            ``Ed25519PublicKey`` object.
+        ml_public_key :
+            Raw 1952-byte ML-DSA-65 public key bytes.
+        """
+        from .pq_hybrid import ML_DSA_65_PUBLIC_KEY_LEN
+
+        _require_str_id(key_id, "key_id")
+        ed_raw = _raw_key_bytes(ed_public_key, "ed_public_key")
+        if len(ed_raw) != 32:
+            raise ValueError(f"ed25519 public key must be 32 bytes, got {len(ed_raw)}")
+        if not isinstance(ml_public_key, (bytes, bytearray, memoryview)):
+            raise ValueError(
+                f"ml_public_key must be raw bytes, "
+                f"got {type(ml_public_key).__name__}"
+            )
+        ml_raw = bytes(ml_public_key)
+        if len(ml_raw) != ML_DSA_65_PUBLIC_KEY_LEN:
+            raise ValueError(
+                f"ML-DSA-65 public key must be {ML_DSA_65_PUBLIC_KEY_LEN} "
+                f"bytes, got {len(ml_raw)}"
+            )
+        path = self._entry_path(key_id, ".hyb")
+        if path is None:
+            # Same length guard the lookups use (SPIF-KEYSTORE-LONGID-001).
+            raise ValueError(
+                f"key_id is too long to store: its slugged filename "
+                f"would exceed the keystore length limit (key_id length "
+                f"{len(key_id)})"
+            )
+        path.write_bytes(ed_raw + ml_raw)
+
+    def get_hybrid_key(self, key_id: str) -> tuple[bytes, bytes] | None:
+        """Return (ed25519_pk, ml_dsa_pk) raw bytes for key_id, or None."""
+        from .pq_hybrid import HYBRID_PUBLIC_KEY_LEN
+
+        path = self._entry_path(key_id, ".hyb")
+        if path is None or not path.exists():
+            return None
+        raw = path.read_bytes()
+        if len(raw) != HYBRID_PUBLIC_KEY_LEN:
+            return None
+        return raw[:32], raw[32:]
+
+    def has_hybrid_key(self, key_id: str) -> bool:
+        """Return True if a hybrid public-key entry for key_id exists."""
+        return self.get_hybrid_key(key_id) is not None
+
+    def generate_hybrid_key(self, key_id: str) -> HybridKeyMaterial:
+        """
+        Generate a fresh hybrid signer identity, store its public keys
+        under key_id, and return the private material.
+
+        The ed25519 component is generated classically; the ML-DSA-65
+        component is generated randomly by the PQ backend (§7.9.3 — no
+        mnemonic derivation exists for it in v1.4). Raises
+        PQBackendUnavailable if the `pqcrypto` backend is not installed.
+        The caller owns the returned secret material — the store keeps
+        only public keys, exactly as for classical keys.
+        """
+        from .pq_hybrid import generate_hybrid_keypair
+
+        pair = generate_hybrid_keypair()
+        ed_public, ml_public = pair.public_keys()
+        self.add_hybrid_key(key_id, ed_public, ml_public)
+        return HybridKeyMaterial(
+            ed_private_key=pair.ed_private_key,
+            ml_public_key=pair.ml_public_key,
+            ml_secret_key=pair.ml_secret_key,
+        )
 
     # ------------------------------------------------------------------
     # Revocation
@@ -143,6 +341,7 @@ class SPIFKeyStore:
         revoked_at_ms :
             Optional explicit revocation timestamp.  Defaults to current time.
         """
+        _require_str_id(key_id, "key_id")
         if revoked_at_ms is None:
             revoked_at_ms = int(time.time() * 1000)
         revoked = self._load_revoked()
@@ -151,6 +350,7 @@ class SPIFKeyStore:
 
     def unrevoke(self, key_id: str) -> bool:
         """Remove a key from the revocation list.  Returns True if it was revoked."""
+        _require_str_id(key_id, "key_id")
         revoked = self._load_revoked()
         if key_id in revoked:
             del revoked[key_id]
@@ -160,6 +360,7 @@ class SPIFKeyStore:
 
     def is_revoked(self, key_id: str) -> bool:
         """Return True if key_id appears in the revocation list."""
+        _require_str_id(key_id, "key_id")
         return key_id in self._load_revoked()
 
     def revoked_keys(self) -> dict[str, int]:
@@ -180,6 +381,8 @@ class SPIFKeyStore:
 
     def authorize_role(self, role: str, signer_id: str) -> None:
         """Grant signer_id permission to sign documents claiming the given role."""
+        _require_str_id(role, "role")
+        _require_str_id(signer_id, "signer_id")
         roles = self._load_roles()
         signers = roles.setdefault(role, [])
         if signer_id not in signers:
@@ -188,6 +391,8 @@ class SPIFKeyStore:
 
     def deauthorize_role(self, role: str, signer_id: str) -> bool:
         """Revoke signer_id's permission for role. Returns True if it was granted."""
+        _require_str_id(role, "role")
+        _require_str_id(signer_id, "signer_id")
         roles = self._load_roles()
         signers = roles.get(role, [])
         if signer_id not in signers:
@@ -198,6 +403,8 @@ class SPIFKeyStore:
 
     def is_authorized_for_role(self, role: str, signer_id: str) -> bool:
         """Return True if signer_id may sign as role, or role has no registered list."""
+        _require_str_id(role, "role")
+        _require_str_id(signer_id, "signer_id")
         signers = self._load_roles().get(role)
         return signers is None or signer_id in signers
 
@@ -208,6 +415,7 @@ class SPIFKeyStore:
         an unconfigured role from one whose configured list denies a signer,
         while preserving this keystore's default opt-in role semantics.
         """
+        _require_str_id(role, "role")
         return role in self._load_roles()
 
     def check_roles(self, doc: SPIFDocument) -> None:
@@ -242,7 +450,13 @@ class SPIFKeyStore:
 
     def verify(self, doc_or_data: SPIFDocument | bytes) -> bool:
         """
-        Verify the ed25519 signature(s) on a SPIF document using keys in this store.
+        Verify the signature(s) on a SPIF document using keys in this store.
+
+        ed25519 entries verify classically; hybrid
+        (``ed25519+ml-dsa-65``, SPEC §7.9) entries verify strictly —
+        both components — against the signer's stored hybrid keys (or
+        the entry's self-describing signer keys). PQ-only entries are
+        unsupported here and raise as unverifiable.
 
         Parameters
         ----------
@@ -299,6 +513,11 @@ class SPIFKeyStore:
 
         for sig in sigs:
             signer = sig.signer
+            if sig.algorithm in (
+                "ed25519+ml-dsa-65", "ed25519+ml-dsa-65-bound"
+            ):
+                self._verify_hybrid(sig, signer, body_to_sign)
+                continue
             # Key lookup
             raw_key = self.get_key(signer)
             if raw_key is None:
@@ -310,6 +529,11 @@ class SPIFKeyStore:
                     f"Unsupported signature algorithm '{sig.algorithm}'; only ed25519 is supported"
                 )
             # Cryptographic verification
+            from .crypto import is_weak_ed25519_public_key
+            if is_weak_ed25519_public_key(raw_key):
+                raise SPIFSignatureError(
+                    f"Signer '{signer}' uses a weak (small-order) public key"
+                )
             pub = Ed25519PublicKey.from_public_bytes(raw_key)
             try:
                 pub.verify(sig.signature, body_to_sign)
@@ -325,6 +549,53 @@ class SPIFKeyStore:
 
         return True
 
+    def _verify_hybrid(self, sig, signer: str, body_to_sign: bytes) -> None:
+        """Strictly verify one hybrid signature entry (SPEC §7.9): BOTH
+        components must verify under the signer's stored hybrid keys —
+        the keystore is a strict verifier and has no gate modes. Falls
+        back to the entry's self-describing signer keys (§7.9.1) when
+        the signer id is not a registered keystore id. Revocation is by
+        signer id and revokes the whole hybrid identity (§7.9.3)."""
+        from .pq_hybrid import (
+            BOUND_HYBRID_ALGORITHM,
+            bound_signing_transcript,
+            hybrid_verify_message,
+            parse_hybrid_signer,
+            pq_available,
+        )
+
+        keys = self.get_hybrid_key(signer)
+        if keys is None:
+            keys = parse_hybrid_signer(signer)
+        if keys is None:
+            raise SPIFSignatureError(
+                f"No hybrid public key for signer '{signer}' in "
+                f"keystore at {self._root}"
+            )
+        if not pq_available():
+            raise SPIFSignatureError(
+                f"Cannot verify hybrid signature by '{signer}': the "
+                "ML-DSA backend (pqcrypto) is not installed — install "
+                "the 'pq' extra to verify hybrid signatures"
+            )
+        ed_raw, ml_raw = keys
+        if sig.algorithm == BOUND_HYBRID_ALGORITHM:
+            # §7.10: bound entries verify over the binding transcript
+            # formed from the STORED key material — registration is
+            # the pairing attestation on this surface, so no cap.
+            body_to_sign = bound_signing_transcript(
+                ed_raw, ml_raw, body_to_sign)
+        ok = hybrid_verify_message(ed_raw, ml_raw, body_to_sign, sig.signature)
+        if not ok:
+            raise SPIFSignatureError(
+                f"Signature by '{signer}' is cryptographically invalid"
+            )
+        if self.is_revoked(signer):
+            raise SPIFRevokedSignerError(
+                f"Signer '{signer}' is revoked as of "
+                f"{self._load_revoked()[signer]} ms"
+            )
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -334,8 +605,22 @@ class SPIFKeyStore:
             return {}
         try:
             data = json.loads(self._revocation_path.read_text())
-            return dict(data.get("revoked", {}))
-        except (json.JSONDecodeError, KeyError, AttributeError) as exc:
+            revoked = data.get("revoked", {})
+            # Shape-validate like _load_roles: a bare dict() coercion
+            # let string/int/list shapes escape as bare ValueError /
+            # TypeError instead of the SPIFSignatureError every other
+            # malformed-file path raises (SPIF-KEYSTORE-REVOKED-SHAPE-001).
+            if not isinstance(revoked, dict):
+                raise ValueError("'revoked' must be an object")
+            for key_id, revoked_at in revoked.items():
+                if not isinstance(key_id, str):
+                    raise ValueError(f"revoked key {key_id!r} must be a string")
+                if not isinstance(revoked_at, int) or isinstance(revoked_at, bool):
+                    raise ValueError(
+                        f"revocation time for {key_id!r} must be an integer (ms)"
+                    )
+            return revoked
+        except (json.JSONDecodeError, KeyError, AttributeError, ValueError, TypeError) as exc:
             raise SPIFSignatureError(
                 f"Revocation file {self._revocation_path} is malformed: {exc}"
             ) from exc

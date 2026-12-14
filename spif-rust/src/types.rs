@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
 pub const MAGIC: &[u8] = b"\x89SPIF\r\n\x1a\n";
-pub const FORMAT_VERSION: u8 = 0x02;
-pub const SUPPORTED_VERSIONS: &[u8] = &[0x01, 0x02];
+pub const FORMAT_VERSION: u8 = 0x03;
+pub const SUPPORTED_VERSIONS: &[u8] = &[0x01, 0x02, 0x03];
 
 // Chunk type IDs
 pub const CHUNK_HEADER: u8 = 0x00;
@@ -17,6 +17,9 @@ pub const CHUNK_DELTA: u8 = 0x06;
 pub const CHUNK_SIGNATURE: u8 = 0x07;
 pub const CHUNK_MULTISIG: u8 = 0x08;
 pub const CHUNK_TASK: u8 = 0x09;
+pub const CHUNK_ROLES: u8 = 0x0A;
+pub const CHUNK_REVOCATION: u8 = 0x0B;
+pub const CHUNK_TIMESTAMP: u8 = 0x0C;
 pub const CHUNK_CHECKSUM: u8 = 0xFF;
 
 // Flags bitmask
@@ -72,6 +75,21 @@ impl Distribution {
     /// Validates distribution field constraints.
     /// Returns an error if `mean` is outside [0.0, 1.0] or `var` is negative.
     pub fn validate(&self) -> Result<(), String> {
+        // SPIF-NONFINITE-NUMERIC-001: every numeric field must be
+        // finite — NaN var passed the `var < 0.0` check below because
+        // NaN comparisons are always false.
+        for (name, v) in [
+            ("mean", Some(self.mean)),
+            ("var", Some(self.var)),
+            ("p5", self.p5),
+            ("p95", self.p95),
+        ] {
+            if let Some(v) = v {
+                if !v.is_finite() {
+                    return Err(format!("Distribution.{name} must be finite, got {v}"));
+                }
+            }
+        }
         if !(0.0..=1.0).contains(&self.mean) {
             return Err(format!(
                 "Distribution.mean must be in [0.0, 1.0], got {}",
@@ -214,6 +232,35 @@ pub struct Signature {
     pub key_id: String,
 }
 
+/// A signer-issued, signed revocation of one specific artifact (v1.3+,
+/// SPEC §6.12/§7.7). Mirrors `RevocationStatement` in spif-py's types.py.
+///
+/// Binds the artifact by `artifact_digest` (SHA-256 hex of the signing
+/// body). `signature` is an ed25519 signature over the canonical CBOR of
+/// the map without the `signature` field (see `crate::trust`).
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct RevocationStatement {
+    pub artifact_digest: String,
+    pub signer: String,
+    pub issued_ms: u64,
+    pub reason: String,
+    #[serde(with = "serde_bytes")]
+    pub signature: Vec<u8>,
+}
+
+/// A TSA timestamp anchor for one artifact (v1.3+, SPEC §6.13/§7.8).
+/// Mirrors `TimestampAnchor` in spif-py's types.py.
+///
+/// `token` is the TSA's ed25519 countersignature over the canonical CBOR
+/// of `{"artifact_digest": <sha256 hex of signing body>, "time_ms": ...}`.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct TimestampAnchor {
+    pub authority: String,
+    pub time_ms: u64,
+    #[serde(with = "serde_bytes")]
+    pub token: Vec<u8>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct SPIFDocument {
     pub payload: Vec<Node>,
@@ -235,6 +282,12 @@ pub struct SPIFDocument {
     pub signatures: Vec<Signature>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_info: Option<TaskInfo>,
+    /// v1.3+: embedded signed revocation statements (post-signature chunk).
+    #[serde(default, skip_serializing)]
+    pub revocations: Vec<RevocationStatement>,
+    /// v1.3+: embedded TSA timestamp anchor (post-signature chunk).
+    #[serde(default, skip_serializing)]
+    pub timestamp_anchor: Option<TimestampAnchor>,
 }
 
 fn default_trace_method() -> String {

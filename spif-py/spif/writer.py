@@ -14,10 +14,11 @@ from .format import (
     MAGIC, FORMAT_VERSION,
     CHUNK_HEADER, CHUNK_PROVENANCE, CHUNK_SEMANTIC, CHUNK_TRACE,
     CHUNK_PAYLOAD, CHUNK_ALTS, CHUNK_DELTA, CHUNK_SIGNATURE, CHUNK_MULTISIG,
-    CHUNK_TASK, CHUNK_ROLES, CHUNK_CHECKSUM,
+    CHUNK_TASK, CHUNK_ROLES, CHUNK_REVOCATION, CHUNK_TIMESTAMP, CHUNK_CHECKSUM,
     FLAG_PROVENANCE, FLAG_SEMANTIC, FLAG_TRACE, FLAG_ALTS, FLAG_DELTA, FLAG_SIGNATURE,
     FLAG_MULTISIG, FLAG_COMPRESSED, FLAG_ZSTD, FLAG_HAS_TASK,
     TAG_DISTRIBUTION, TAG_NODEREF, TAG_EMBEDDING,
+    cbor_deterministic,
 )
 from .types import (
     SPIFDocument, Distribution, NodeRef, Node, TraceStep,
@@ -29,13 +30,19 @@ _CHUNK_STRUCT = struct.Struct(">BI")
 
 
 def _cbor(data: object) -> bytes:
-    """Canonical CBOR encoding (RFC 8949 §4.2) — required for valid signatures."""
-    return cbor2.dumps(data, canonical=True)
+    """Deterministic CBOR encoding — the wire-0x03 canonical form."""
+    return cbor_deterministic(data)
 
 
 def _cbor_fast(data: object) -> bytes:
-    """Non-canonical CBOR — faster encode for unsigned documents."""
-    return cbor2.dumps(data, canonical=False)
+    """Kept for the call sites that historically used a faster,
+    non-canonical encode for unsigned documents. At wire 0x03 there is
+    one encoding — deterministic — signed or not: the legacy fast path
+    promised no key order, and that promise is what the 0x03 migration
+    retired. (Readers still accept encoding variability in unsigned
+    documents from other encoders; SPIF's own writers no longer
+    produce it.)"""
+    return cbor_deterministic(data)
 
 
 def _encode_distribution(d: Distribution) -> cbor2.CBORTag:
@@ -179,6 +186,33 @@ class SPIFWriter:
         self._compression_level = compression_level
 
     def encode(self, doc: SPIFDocument) -> bytes:
+        # Encode-side validation (round-3 cards): a dataclass mutated
+        # after construction must not bypass the decode-side rules.
+        # __post_init__ re-checks provenance (finite, >= 0), task
+        # counts (>= 0), semantic (finite, dim x dim covariance) and
+        # delta (dict change entries); confidence finiteness is
+        # checked field-wise here (SPIF-NONFINITE-NUMERIC-001).
+        if doc.provenance is not None:
+            doc.provenance.__post_init__()
+        if doc.task_info is not None:
+            doc.task_info.__post_init__()
+        if doc.semantic is not None:
+            doc.semantic.__post_init__()
+        if doc.delta is not None:
+            doc.delta.__post_init__()
+        for _holder in list(doc.payload) + list(doc.trace):
+            for _v in (_holder.confidence.mean, _holder.confidence.var,
+                       _holder.confidence.p5, _holder.confidence.p95):
+                if _v is not None and not math.isfinite(_v):
+                    raise ValueError(
+                        f"Confidence values must be finite, got {_v}")
+        for _alt in doc.alternatives:
+            for _node in _alt.nodes:
+                for _v in (_node.confidence.mean, _node.confidence.var,
+                           _node.confidence.p5, _node.confidence.p95):
+                    if _v is not None and not math.isfinite(_v):
+                        raise ValueError(
+                            f"Confidence values must be finite, got {_v}")
         flags = 0
         if doc.provenance:
             flags |= FLAG_PROVENANCE
@@ -204,7 +238,10 @@ class SPIFWriter:
         if doc.task_info is not None:
             flags2 |= FLAG_HAS_TASK
 
-        # Skip canonical CBOR when no signature is needed — ~10-15% faster encode
+        # `fast` selected a non-canonical encode for unsigned documents
+        # before wire 0x03; both paths now emit the deterministic form
+        # (see _cbor_fast). The flag stays so the chunk calls below keep
+        # their shape.
         fast = not (doc.signature or doc.signatures)
         compress = self._compress
         compression = self._compression
@@ -278,8 +315,14 @@ class SPIFWriter:
 
         # ALTS chunk — compressed
         if doc.alternatives:
-            if any(math.isnan(a.weight) for a in doc.alternatives):
-                raise ValueError("Alternative weights must not be nan")
+            if any(not math.isfinite(a.weight) for a in doc.alternatives):
+                raise ValueError("Alternative weights must be finite")
+            # SPIF-ALTS-NEGATIVE-WEIGHT-001: normalized weights are
+            # probabilities — each must lie in [0, 1].
+            if doc.alternatives and doc.alternatives[0].normalized and any(
+                    not 0.0 <= a.weight <= 1.0 for a in doc.alternatives):
+                raise ValueError(
+                    "Normalized alternative weights must each lie in [0, 1]")
             if doc.alternatives and doc.alternatives[0].normalized:
                 total = sum(a.weight for a in doc.alternatives)
                 if abs(total - 1.0) > 0.01:
@@ -329,6 +372,18 @@ class SPIFWriter:
                 }
                 for s in doc.signatures
             ]))
+
+        # REVOCATION chunk (v1.3) — post-signature, never compressed.
+        # Emitted after the auth chunks; not part of the signing body.
+        if doc.revocations:
+            parts.append(_chunk(CHUNK_REVOCATION, [
+                s.to_cbor_dict() for s in doc.revocations
+            ]))
+
+        # TIMESTAMP chunk (v1.3) — post-signature, never compressed.
+        if doc.timestamp_anchor is not None:
+            parts.append(_chunk(CHUNK_TIMESTAMP,
+                                doc.timestamp_anchor.to_cbor_dict()))
 
         body = b"".join(parts)
         checksum = hashlib.sha256(body).digest()

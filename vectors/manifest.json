@@ -1,0 +1,1170 @@
+{
+  "kit": "SPIF v1.3 conformance vectors",
+  "spec": "docs/SPEC.md (v1.3 addendum: \u00a76.12, \u00a76.13, \u00a77.7, \u00a77.8, \u00a78.1)",
+  "note": "All signing keys are published TEST-ONLY keys derived from fixed seeds in build_vectors.py. Never sign real artifacts with them.",
+  "cases": [
+    {
+      "id": "01",
+      "name": "valid_py",
+      "description": "Signed artifact, no trust-layer extras. Must verify VALID.",
+      "artifact": "artifacts/01_valid_py.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "02",
+      "name": "cross_implementation_rust",
+      "description": "Case 01's artifact verified by the Rust reader, and a Rust-produced signed artifact verified by the Python reader. Requires a Rust toolchain (cargo).",
+      "artifact": "artifacts/01_valid_py.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "03",
+      "name": "tampered",
+      "description": "Payload byte flipped, checksum repaired. The signature cannot be recomputed by the attacker: INVALID.",
+      "artifact": "artifacts/03_tampered.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "04",
+      "name": "unsigned",
+      "description": "No signature chunk. Must report UNSIGNED, never VALID.",
+      "artifact": "artifacts/04_unsigned.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "UNSIGNED",
+        "signature_status": "unsigned",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "05",
+      "name": "revoked_list",
+      "description": "Signer's signed revocation supplied as a revocation-list file. Signature stays valid; trust status is REVOKED.",
+      "artifact": "artifacts/01_valid_py.spif",
+      "inputs": {
+        "revocation_file": "aux/revocations_05.json"
+      },
+      "expected": {
+        "trust_status": "REVOKED",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "06",
+      "name": "revoked_embedded",
+      "description": "The same revocation embedded in the REVOCATION chunk. REVOKED; the artifact's \u00a77.2 signature still verifies.",
+      "artifact": "artifacts/06_revoked_embedded.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "REVOKED",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "07",
+      "name": "forged_revocation",
+      "description": "Revocation statement for this artifact signed by a non-signer key. Must be ignored for trust (artifact stays VALID) and flagged: forged_revocations == 1.",
+      "artifact": "artifacts/01_valid_py.spif",
+      "inputs": {
+        "revocation_file": "aux/revocations_07_forged.json"
+      },
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 1,
+        "references": []
+      }
+    },
+    {
+      "id": "08",
+      "name": "timestamp_verified",
+      "description": "TSA countersignature present; verifier has the TSA's pinned key (aux/tsa_pub.json). Timestamp verified.",
+      "artifact": "artifacts/08_timestamped.spif",
+      "inputs": {
+        "tsa_keys": "aux/tsa_pub.json"
+      },
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "verified",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "09",
+      "name": "timestamp_unverified_authority",
+      "description": "Same artifact as 08, but the verifier has no pinned key for the TSA. Timestamp unverified \u2014 not a failure.",
+      "artifact": "artifacts/08_timestamped.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "unverified",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "10",
+      "name": "crossdoc_resolved",
+      "description": "Downstream artifact references a node in the upstream artifact; the upstream artifact is supplied in the local bundle. Reference resolves.",
+      "artifact": "artifacts/10_downstream.spif",
+      "inputs": {
+        "bundle": [
+          "artifacts/10_upstream.spif"
+        ]
+      },
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": [
+          {
+            "kind": "cross-document",
+            "status": "resolved"
+          }
+        ]
+      }
+    },
+    {
+      "id": "11",
+      "name": "crossdoc_unresolved",
+      "description": "Same downstream artifact, no bundle supplied. The reference reports UNRESOLVED; the artifact's own trust status is unaffected (VALID).",
+      "artifact": "artifacts/10_downstream.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": [
+          {
+            "kind": "cross-document",
+            "status": "unresolved"
+          }
+        ]
+      }
+    },
+    {
+      "id": "16",
+      "name": "neg_duplicate_signer_key",
+      "description": "SIGNATURE map carries the `signer` key twice (attacker first, victim last). A last-wins decoder attributes the document to the victim; a first-wins decoder to the attacker. Ambiguous in any document: must not verify VALID.",
+      "artifact": "artifacts/16_neg_duplicate_signer_key.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "17",
+      "name": "neg_duplicate_signature_key",
+      "description": "SIGNATURE map carries the `signature` key twice (garbage first, genuine second). Whether the entry verifies depends on the decoder's duplicate-key rule: ambiguous, must not verify VALID.",
+      "artifact": "artifacts/17_neg_duplicate_signature_key.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "18",
+      "name": "neg_indefinite_signature_map",
+      "description": "SIGNATURE chunk re-encoded as an indefinite-length CBOR map. A signed document's chunks must be canonical (SPEC \u00a74.1 / \u00a712.4): must not verify VALID.",
+      "artifact": "artifacts/18_neg_indefinite_signature_map.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "19",
+      "name": "neg_longform_signature_header",
+      "description": "SIGNATURE map header in the non-minimal long form (0xB8) although the pair count fits the short form. Non-canonical in a signed document: must not verify VALID.",
+      "artifact": "artifacts/19_neg_longform_signature_header.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "20",
+      "name": "neg_trailing_bytes_after_checksum",
+      "description": "Bytes appended after the terminal CHECKSUM chunk (SPEC \u00a712.4: CHECKSUM is last). The extra bytes are outside the document's identity and must not be silently ignored into the same verdict: must not verify VALID.",
+      "artifact": "artifacts/20_neg_trailing_bytes_after_checksum.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "21",
+      "name": "neg_duplicate_key_provenance",
+      "description": "PROVENANCE map carries `source_model` twice. The ambiguity rule is class-level, not SIGNATURE-only: a duplicate key in any chunk of a signed document must not verify VALID.",
+      "artifact": "artifacts/21_neg_duplicate_key_provenance.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "22",
+      "name": "neg_hybrid_malformed_length_classical",
+      "description": "Case 15's artifact (ed25519-only signature relabelled ed25519+ml-dsa-65, 64 bytes) assessed under the CLASSICAL gate (default adapter; case 15 pins the require_pq gate). \u00a77.9.2: a hybrid entry not exactly 3373 bytes is malformed and INVALID in BOTH modes \u2014 the classical reader must not fall back to verifying its ed25519 component.",
+      "artifact": "artifacts/15_hybrid_ed25519_only_relabelled.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "23",
+      "name": "neg_pq_only_classical_unverifiable",
+      "description": "Genuinely ML-DSA-65-signed artifact read by a classical reader. \u00a77.9.2: a PQ-only entry is invisible, not invalid, to a classical reader \u2014 the verdict is UNVERIFIABLE, never VALID and never INVALID.",
+      "artifact": "artifacts/23_neg_pq_only_classical.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "UNVERIFIABLE",
+        "signature_status": "unverifiable",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "24",
+      "name": "neg_crossauth_multisig_appended",
+      "description": "Single-signature artifact plus an appended MULTISIG chunk carrying a second signer's entry, genuinely signed over the public signing body with the CHECKSUM recomputed. SPEC \u00a77.2: one document, one attestation \u2014 SIGNATURE and MULTISIG must not co-exist, or their entries union into a signer set no signer attested (SPIF-CROSSAUTH-SIGNER-EXPANSION-001): must not verify VALID.",
+      "artifact": "artifacts/24_neg_crossauth_multisig_appended.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "25",
+      "name": "neg_crossauth_signature_appended",
+      "description": "Genuine two-signer MULTISIG artifact plus an appended SIGNATURE chunk carrying a third signer's entry, genuinely signed over the public signing body with the CHECKSUM recomputed. The reverse direction of case 24: co-present auth chunk types must not verify VALID (SPEC \u00a77.2).",
+      "artifact": "artifacts/25_neg_crossauth_signature_appended.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "26",
+      "name": "unordered_keys_accepted_v2",
+      "artifact": "artifacts/26_unordered_keys_v2.spif",
+      "inputs": {},
+      "description": "Signed document at wire 0x02 whose SIGNATURE chunk keys are in an order satisfying neither canonical rule. SPEC \u00a74.1: the 0x01/0x02 canonical subset does not check map key order \u2014 must verify VALID.",
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "27",
+      "name": "unordered_keys_rejected_v3",
+      "artifact": "artifacts/27_unordered_keys_v3.spif",
+      "inputs": {},
+      "description": "The case-26 construction stamped wire 0x03. SPEC \u00a74.1: signed 0x03 documents are serialization-checked against IETF deterministic encoding, which fixes map key order: must not verify VALID.",
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "28",
+      "name": "valid_v3",
+      "artifact": "artifacts/28_valid_v3.spif",
+      "inputs": {},
+      "description": "Ordinary document produced by the current writer (wire 0x03, deterministic encoding). Must verify VALID.",
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "29",
+      "name": "neg_nonminimal_float_v3",
+      "artifact": "artifacts/29_neg_float_width_v3.spif",
+      "inputs": {},
+      "description": "Signed 0x03 document whose payload encodes 0.5 as float64 although float16 represents it exactly. SPEC \u00a74.1 / deterministic encoding: floats use the shortest exact form: must not verify VALID.",
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "30",
+      "name": "float_width_accepted_v2",
+      "artifact": "artifacts/30_float_width_accepted_v2.spif",
+      "inputs": {},
+      "description": "The case-29 construction stamped wire 0x02. The legacy canonical subset does not check float width \u2014 must verify VALID.",
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "31",
+      "name": "neg_nonminimal_bignum_v3",
+      "artifact": "artifacts/31_neg_bignum_v3.spif",
+      "inputs": {},
+      "description": "Signed 0x03 document whose payload encodes the small integer 5 as a tag-2 bignum. SPEC \u00a74.1 / deterministic encoding: values that fit the standard major types must not use bignums: must not verify VALID.",
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "32",
+      "name": "neg_legacy_intkey_order_v3",
+      "artifact": "artifacts/32_neg_legacy_intkey_order_v3.spif",
+      "inputs": {},
+      "description": "Signed 0x03 document carrying an integer-keyed map {-1, 24} in the legacy RFC 8949 \u00a74.2.3 order (shorter encoding first). The 2026-11-07 decision adopted the IETF bytewise order for wire 0x03: must not verify VALID.",
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "33",
+      "name": "legacy_intkey_order_accepted_v2",
+      "artifact": "artifacts/33_legacy_intkey_order_v2.spif",
+      "inputs": {},
+      "description": "The case-32 construction stamped wire 0x02. The legacy subset checks no key order \u2014 must verify VALID.",
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "34",
+      "name": "bytewise_intkey_order_v3",
+      "artifact": "artifacts/34_bytewise_intkey_order_v3.spif",
+      "inputs": {},
+      "description": "The case-32 map in bytewise order ({24, -1}) at wire 0x03: the order the IETF deterministic rule prescribes \u2014 must verify VALID.",
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "12",
+      "name": "hybrid_valid",
+      "description": "Hybrid ed25519+ml-dsa-65 signed artifact (SPEC 7.9). Strict hybrid verification (require_pq gate mode): both components valid. Since SPEC 7.10 (v1.5) the unpinned unbound construction is capped: trust UNBOUND, signature valid (was VALID before v1.5). Executed by the pq_hybrid adapter (spif.trust, require_pq).",
+      "artifact": "artifacts/12_hybrid_valid.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "UNBOUND",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "13",
+      "name": "hybrid_tampered_ml_dsa",
+      "description": "ML-DSA-65 component byte flipped, checksum repaired. Hybrid verification requires BOTH components -> INVALID.",
+      "artifact": "artifacts/13_hybrid_tampered_ml_dsa.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "14",
+      "name": "hybrid_tampered_ed25519",
+      "description": "ed25519 component byte flipped, checksum repaired. Hybrid verification requires BOTH components -> INVALID.",
+      "artifact": "artifacts/14_hybrid_tampered_ed25519.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "15",
+      "name": "hybrid_ed25519_only_relabelled",
+      "description": "ed25519-only signature with the algorithm field relabelled to ed25519+ml-dsa-65 (64-byte signature, no ML-DSA component). The hybrid verifier must reject it -> INVALID.",
+      "artifact": "artifacts/15_hybrid_ed25519_only_relabelled.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "35",
+      "name": "bound_valid",
+      "description": "Signer-bound hybrid ed25519+ml-dsa-65-bound artifact (SPEC 7.10): both components sign the binding transcript committing to both public keys. Strict verification (require_pq gate mode) -> VALID unpinned. Executed by the pq_hybrid adapter.",
+      "artifact": "artifacts/35_bound_valid.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "36",
+      "name": "bound_splice",
+      "description": "Bound artifact whose signer field's ML-DSA-65 half was swapped for another keypair's (components unchanged): the transcript names the original pairing, so both legs fail -> INVALID (SPEC 7.10). Executed by the pq_hybrid adapter.",
+      "artifact": "artifacts/36_bound_splice.spif",
+      "adapter": "pq_hybrid",
+      "inputs": {},
+      "expected": {
+        "trust_status": "INVALID",
+        "signature_status": "invalid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "37",
+      "name": "bound_valid_classical",
+      "description": "Case 35's bound artifact under the CLASSICAL gate (default adapter): the ed25519 component over the binding transcript carries it -> VALID (SPEC 7.10).",
+      "artifact": "artifacts/37_bound_valid_classical.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "VALID",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "38",
+      "name": "unbound_capped_classical",
+      "description": "Case 12's genuine unbound hybrid artifact under the CLASSICAL gate (default adapter): components verify, but the unbound construction is capped at UNBOUND unpinned (SPEC 7.10); signature valid.",
+      "artifact": "artifacts/38_unbound_capped_classical.spif",
+      "inputs": {},
+      "expected": {
+        "trust_status": "UNBOUND",
+        "signature_status": "valid",
+        "timestamp_status": "absent",
+        "forged_revocations": 0,
+        "references": []
+      }
+    },
+    {
+      "id": "39",
+      "name": "delegation_valid",
+      "description": "\u00a77.11 case 39: bound hybrid delegation A->B, B's receipt over the same digests, B's first segment matching both. Chain VALID, every link VALID. Executed by the provenance adapter.",
+      "artifact": "artifacts/39a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/39a_run_start.spif",
+          "artifacts/39b_delegation.spif",
+          "artifacts/39c_receipt.spif",
+          "artifacts/39d_segment.spif",
+          "artifacts/39e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_39.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "40a",
+      "name": "delegation_receipt_digest_mismatch",
+      "description": "\u00a77.11 case 40a: the receipt's task_state_digest no longer equals the certificate's (check 2). Chain INVALID, delegation link INVALID; both documents' own signatures still verify.",
+      "artifact": "artifacts/40a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/40a_run_start.spif",
+          "artifacts/40a_delegation.spif",
+          "artifacts/40a_receipt.spif",
+          "artifacts/40a_segment.spif",
+          "artifacts/40a_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_40a.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "40b",
+      "name": "delegation_segment_digest_mismatch",
+      "description": "\u00a77.11 case 40b: receipt matches the certificate, but B's first segment records a different task_state_digest as its input (check 4). Chain INVALID, delegation link INVALID; documents' own signatures still verify.",
+      "artifact": "artifacts/40b_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/40b_run_start.spif",
+          "artifacts/40b_delegation.spif",
+          "artifacts/40b_receipt.spif",
+          "artifacts/40b_segment.spif",
+          "artifacts/40b_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_40b.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "INVALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "41",
+      "name": "delegation_model_swap",
+      "description": "\u00a77.11 case 41: B's first segment records a different model identity than the certificate's delegate_model (check 4). Chain INVALID, delegation link INVALID.",
+      "artifact": "artifacts/41a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/41a_run_start.spif",
+          "artifacts/41b_delegation.spif",
+          "artifacts/41c_receipt.spif",
+          "artifacts/41d_segment.spif",
+          "artifacts/41e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_41.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "INVALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "42",
+      "name": "delegation_splice",
+      "description": "\u00a77.11 case 42: A's genuine certificate binding B, paired with a receipt over the correct digests signed by an attacker's key C (check 3). Chain INVALID, delegation link INVALID.",
+      "artifact": "artifacts/42a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/42a_run_start.spif",
+          "artifacts/42b_delegation.spif",
+          "artifacts/42c_receipt.spif"
+        ],
+        "profile_pins": "aux/prov_42.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "43",
+      "name": "delegation_unbound_legacy",
+      "description": "\u00a77.11 case 43: the handoff issued with the unbound hybrid construction, no consumer pin. Chain UNBOUND, delegation link UNBOUND; both documents report trust UNBOUND, signature valid (the \u00a77.10.2 cap applied to a chain).",
+      "artifact": "artifacts/43a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/43a_run_start.spif",
+          "artifacts/43b_delegation.spif",
+          "artifacts/43c_receipt.spif",
+          "artifacts/43d_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_43.json"
+      },
+      "expected": {
+        "chain_status": "UNBOUND",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "UNBOUND",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "44",
+      "name": "delegation_unbound_pinned",
+      "description": "\u00a77.11 case 44: case 43's artifacts, verified with entry pins matching both signers. The pins lift the \u00a77.10.2 cap: chain VALID.",
+      "artifact": "artifacts/43a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/43a_run_start.spif",
+          "artifacts/43b_delegation.spif",
+          "artifacts/43c_receipt.spif",
+          "artifacts/43d_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_44.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "45",
+      "name": "delegation_cross_org_unpinned",
+      "description": "\u00a77.11 case 45: certificate under org X delegating to B under org Y, authority field recording the crossing; the consumer's pinning set names neither chain. Chain UNVERIFIABLE; the foreign link UNVERIFIABLE, not INVALID.",
+      "artifact": "artifacts/45a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/45a_run_start.spif",
+          "artifacts/45b_delegation.spif",
+          "artifacts/45c_receipt.spif",
+          "artifacts/45d_segment.spif",
+          "artifacts/45e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_45.json"
+      },
+      "expected": {
+        "chain_status": "UNVERIFIABLE",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "UNVERIFIABLE",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "UNVERIFIABLE",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "46",
+      "name": "delegation_unbound_middle_link",
+      "description": "\u00a77.11 case 46: case 39's bound handoff opens the chain; mid-chain B delegates to C with the unbound construction; a bound segment from C follows. Chain UNBOUND \u2014 the cap propagates and the later bound link does not launder it back to VALID.",
+      "artifact": "artifacts/46a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/46a_run_start.spif",
+          "artifacts/46b_delegation.spif",
+          "artifacts/46c_receipt.spif",
+          "artifacts/46d_delegation_mid.spif",
+          "artifacts/46e_receipt.spif",
+          "artifacts/46f_segment.spif",
+          "artifacts/46g_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_46.json"
+      },
+      "expected": {
+        "chain_status": "UNBOUND",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "delegation",
+            "status": "UNBOUND",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "UNBOUND",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "47",
+      "name": "checkpoint_seal_anchored",
+      "description": "\u00a77.11.6/\u00a77.8 case 47: checkpoint_seal carrying a valid TIMESTAMP anchor from a recorded (self-describing) TSA; no consumer TSA pins supplied. Seal reports anchored; chain VALID. Executed by the provenance adapter.",
+      "artifact": "artifacts/47a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/47a_run_start.spif",
+          "artifacts/47b_seal.spif",
+          "artifacts/47c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_47.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchored",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "48",
+      "name": "checkpoint_seal_anchor_tampered",
+      "description": "\u00a77.11.6/\u00a77.8 case 48: the seal's anchor token is corrupted after issuance. Seal reports anchor_invalid (evidence); the chain still verifies VALID \u2014 a failed countersignature is not a trust failure of the artifact (\u00a77.8).",
+      "artifact": "artifacts/48a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/48a_run_start.spif",
+          "artifacts/48b_seal.spif",
+          "artifacts/48c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_48.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchor_invalid",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "49",
+      "name": "checkpoint_seal_anchor_wrong_digest",
+      "description": "\u00a77.11.6/\u00a77.8 case 49: the attached anchor countersigns the run_start document's digest, not the seal's. Seal reports anchor_invalid; chain VALID.",
+      "artifact": "artifacts/49a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/49a_run_start.spif",
+          "artifacts/49b_seal.spif",
+          "artifacts/49c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_49.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchor_invalid",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "50",
+      "name": "checkpoint_seal_unanchored",
+      "description": "\u00a77.11.6/\u00a77.8 case 50: checkpoint_seal with no TIMESTAMP chunk. Seal reports unanchored; chain VALID with statuses identical to the anchored chain (\u00a77.8: absence never invalidates).",
+      "artifact": "artifacts/50a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/50a_run_start.spif",
+          "artifacts/50b_seal.spif",
+          "artifacts/50c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_50.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "unanchored",
+            "authority": null,
+            "time_ms": null
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "51",
+      "name": "checkpoint_seal_anchor_tsa_pinned",
+      "description": "\u00a77.11.6/\u00a77.8 case 51: case 47's anchored seal, verified with consumer TSA pins naming the issuing TSA. Seal reports anchored; chain VALID.",
+      "artifact": "artifacts/47a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/47a_run_start.spif",
+          "artifacts/47b_seal.spif",
+          "artifacts/47c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_51.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "anchored",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "52",
+      "name": "checkpoint_seal_anchor_tsa_unpinned",
+      "description": "\u00a77.11.6/\u00a77.8 case 52: case 47's anchored seal, verified with consumer TSA pins naming a DIFFERENT TSA. The countersignature is sound but the authority is unpinned: seal reports unverified (distinct from anchored and from anchor_invalid); chain VALID.",
+      "artifact": "artifacts/47a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/47a_run_start.spif",
+          "artifacts/47b_seal.spif",
+          "artifacts/47c_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_52.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [],
+        "anchors": [
+          {
+            "event_index": 1,
+            "state": "unverified",
+            "authority": "RAyAClG6L8fl/dsABvaC38uzRuQb0iCEMOrio3d32Jw=",
+            "time_ms": 1700000006000
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    }
+  ]
+}
