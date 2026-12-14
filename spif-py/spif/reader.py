@@ -292,7 +292,7 @@ def _cbor_load(data: bytes, chunk_name: str, *,
         except zlib.error as e:
             raise SPIFFormatError(f"zlib decompression failed in {chunk_name} chunk: {e}") from e
     try:
-        result = cbor2.loads(data, tag_hook=_tag_hook)
+        result = cbor2.loads(data, tag_hook=_tag_hook, strict_hashable_types=True)
     except SPIFFormatError:
         raise
     except Exception as e:

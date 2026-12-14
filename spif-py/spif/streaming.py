@@ -442,7 +442,7 @@ class SPIFStreamReader:
     ) -> None:
         if chunk_type == CHUNK_PARTIAL_TEXT:
             try:
-                d = cbor2.loads(payload)
+                d = cbor2.loads(payload, strict_hashable_types=True)
                 node_id = d.get("node_id", "main")
                 seq = d.get("seq", 0)
                 if not isinstance(seq, int) or isinstance(seq, bool):
@@ -475,7 +475,7 @@ class SPIFStreamReader:
 
         elif chunk_type == CHUNK_STREAM_RESUME:
             try:
-                d = cbor2.loads(payload)
+                d = cbor2.loads(payload, strict_hashable_types=True)
                 seq = d.get("seq", 0)
                 body_hash = bytes(d.get("body_hash", b""))
                 token = _make_resume_token(seq, body_hash)

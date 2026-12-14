@@ -32,3 +32,16 @@ def test_embedding_unwrapped_and_unknown_tag_passthrough():
 def test_end_to_end_decode_uses_hook():
     data = cbor2.dumps(cbor2.CBORTag(TAG_NODEREF, "abc"))
     assert isinstance(cbor2.loads(data, tag_hook=_tag_hook), NodeRef)
+
+
+def test_decoder_rejects_non_text_map_keys():
+    """strict_hashable_types blocks hash-collision DoS via exotic map keys."""
+    import pytest
+    from spif.reader import SPIFFormatError, _cbor_load
+
+    bad = cbor2.dumps({(1, 2): "x"})  # tuple (CBOR array) as a map key
+    with pytest.raises(SPIFFormatError):
+        _cbor_load(bad, "PAYLOAD")
+
+    good = cbor2.dumps({"a": 1, b"b": 2})
+    assert _cbor_load(good, "PAYLOAD") == {"a": 1, b"b": 2}
