@@ -2,7 +2,7 @@
 
 All notable changes to SPIF are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased — dependency overhaul]
+## [1.5.0] - 2026-12-14
 
 ### Changed
 - **Python floor is now 3.11** (was 3.9). Required by current typer, fastmcp, hypothesis and google-genai; classifiers add 3.13.
