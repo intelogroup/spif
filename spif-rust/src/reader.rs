@@ -2,7 +2,43 @@ use crate::types::*;
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use byteorder::{BigEndian, ReadBytesExt};
-use ciborium::de::from_reader;
+use ciborium::value::Value as CborValue;
+
+/// CBOR decode that, like spif-py (`strict_hashable_types`), rejects any map
+/// whose keys are not text or byte strings. Serde would otherwise silently
+/// skip unknown non-text keys, creating a parser differential with Python.
+fn from_reader<T: serde::de::DeserializeOwned, R: std::io::Read>(mut r: R) -> Result<T> {
+    fn check(v: &CborValue) -> Result<()> {
+        match v {
+            CborValue::Map(entries) => {
+                for (k, val) in entries {
+                    if !matches!(k, CborValue::Text(_) | CborValue::Bytes(_)) {
+                        return Err(anyhow!("map key must be a text or byte string"));
+                    }
+                    check(k)?;
+                    check(val)?;
+                }
+                Ok(())
+            }
+            CborValue::Array(items) => items.iter().try_for_each(check),
+            CborValue::Tag(t, inner) => {
+                // Only SPIF's own tags are meaningful; serde would otherwise
+                // unwrap arbitrary tags transparently (Python keeps them as
+                // opaque CBORTags and rejects them).
+                if !matches!(*t, crate::types::TAG_DISTRIBUTION | crate::types::TAG_NODEREF | crate::types::TAG_EMBEDDING) {
+                    return Err(anyhow!("unexpected CBOR tag {t}"));
+                }
+                check(inner)
+            }
+            _ => Ok(()),
+        }
+    }
+    let mut buf = Vec::new();
+    r.read_to_end(&mut buf)?;
+    let value: CborValue = ciborium::de::from_reader(&buf[..])?;
+    check(&value)?;
+    Ok(ciborium::de::from_reader(&buf[..])?)
+}
 use ed25519_dalek::{Signature as Ed25519Signature, Verifier, VerifyingKey};
 use flate2::read::ZlibDecoder;
 use sha2::{Digest, Sha256};
@@ -115,7 +151,11 @@ impl SPIFReader {
                         #[serde(default)]
                         flags2: u8,
                     }
-                    if let Ok(h) = from_reader::<HeaderPayload, _>(payload) {
+                    // A malformed HEADER is a hard error (spif-py rejects it too);
+                    // silently ignoring it let corrupt headers pass here.
+                    {
+                        let h = from_reader::<HeaderPayload, _>(payload)
+                            .map_err(|e| anyhow!("Malformed CBOR in HEADER chunk: {e}"))?;
                         // zstd support (v1.1, FLAG_ZSTD) is not yet implemented in
                         // spif-rust — spif-py can write it, so without this check a
                         // zstd-compressed document would silently fall through to

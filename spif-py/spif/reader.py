@@ -77,6 +77,15 @@ def _tag_hook(*args):
     return tag  # unknown tag — return raw
 
 
+def _req(d, key: str, chunk: str):
+    """Fetch a spec-required field, raising SPIFFormatError if absent."""
+    if not isinstance(d, dict):
+        raise SPIFFormatError(f"{chunk} entry must be a map, got {type(d).__name__}")
+    if key not in d:
+        raise SPIFFormatError(f"{chunk} is missing required field '{key}'")
+    return d[key]
+
+
 def _decode_node(d: dict) -> Node:
     if not isinstance(d, dict):
         raise SPIFFormatError(f"Node entry must be a dict, got {type(d).__name__}")
@@ -528,12 +537,12 @@ class SPIFReader:
             if not isinstance(p, dict):
                 raise SPIFFormatError("PROVENANCE chunk must decode to a dict")
             provenance = Provenance(
-                source_model=p.get("source_model", ""),
+                source_model=_req(p, "source_model", "PROVENANCE"),
                 model_version=p.get("model_version", ""),
                 temperature=p.get("temperature", 0.0),
                 input_hash=p.get("input_hash", ""),
                 context_ref=p.get("context_ref", ""),
-                timestamp_ms=p.get("timestamp_ms", 0),
+                timestamp_ms=_req(p, "timestamp_ms", "PROVENANCE"),
                 attempt=p.get("attempt", 0),
                 task_id=p.get("task_id", ""),
                 risk_tier=p.get("risk_tier", ""),
@@ -652,12 +661,12 @@ class SPIFReader:
             s = _cbor_load(chunks[CHUNK_SIGNATURE][0], "SIGNATURE")
             if not isinstance(s, dict):
                 raise SPIFFormatError("SIGNATURE chunk must decode to a dict")
-            sig_bytes = s.get("signature", b"")
+            sig_bytes = _req(s, "signature", "SIGNATURE")
             if isinstance(sig_bytes, memoryview):
                 sig_bytes = bytes(sig_bytes)
             signature = Signature(
-                algorithm=s.get("algorithm", "ed25519"),
-                signer=s.get("signer", ""),
+                algorithm=_req(s, "algorithm", "SIGNATURE"),
+                signer=_req(s, "signer", "SIGNATURE"),
                 signature=sig_bytes,
                 key_id=s.get("key_id", ""),
             )
@@ -669,12 +678,12 @@ class SPIFReader:
             if not isinstance(raw, list):
                 raise SPIFFormatError("MULTISIG chunk must decode to a list")
             for s in raw:
-                sig_bytes = s.get("signature", b"")
+                sig_bytes = _req(s, "signature", "SIGNATURE")
                 if isinstance(sig_bytes, memoryview):
                     sig_bytes = bytes(sig_bytes)
                 signatures.append(Signature(
-                    algorithm=s.get("algorithm", "ed25519"),
-                    signer=s.get("signer", ""),
+                    algorithm=_req(s, "algorithm", "SIGNATURE"),
+                    signer=_req(s, "signer", "SIGNATURE"),
                     signature=sig_bytes,
                     key_id=s.get("key_id", ""),
                 ))
@@ -686,7 +695,7 @@ class SPIFReader:
             if not isinstance(t, dict):
                 raise SPIFFormatError("TASK chunk must decode to a dict")
             task_info = TaskInfo(
-                task_id=t.get("task_id", ""),
+                task_id=_req(t, "task_id", "TASK"),
                 attempt=t.get("attempt", 0),
                 status=t.get("status", "ok"),
                 total_ms=t.get("total_ms", 0),

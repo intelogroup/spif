@@ -13,6 +13,8 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 - Rust: benchmark-only crates (`rmp-serde`, `rmpv`, `bson` 3, `quick-xml` 0.42, `toml` 1.2) are behind a `bench` feature; `bench_speed` needs `--features bench`. The YAML benchmark row was dropped (`serde_yaml` is archived).
 
 ### Fixed
+- Reader parity hardening (found by differential fuzzing of re-sealed documents): `SPIFReader.decode()` now raises `SPIFFormatError` (not raw `AttributeError`/`TypeError`) for malformed-but-checksummed documents, and requires the spec-mandatory fields `PROVENANCE.source_model`, `PROVENANCE.timestamp_ms`, `TASK.task_id` and `SIGNATURE.{signature,algorithm,signer}` instead of silently defaulting them. spif-rust now rejects a malformed HEADER chunk, non-text/bytes CBOR map keys, and CBOR tags other than 1000–1002, matching spif-py.
+- Removed the unmaintained `chrono` dependency from spif-rust (RUSTSEC-2026-0543); `cargo deny check` is clean.
 - `SPIFKeyStore.verify()` now rejects non-ed25519-labeled signatures, matching `SPIFReader.strict()` — closed an asymmetric-trust gap where a mislabeled signature could pass keystore verification while failing strict reader verification.
 - `rotate_key()` now requires a counter-signature from the new key (`new_key_proof`); added `verify_rotation()` to check both signatures against a tamper-bound payload. Closes a gap where a rotation record could name an attacker-controlled successor with no proof of consent.
 - `nan` alternative weights are now rejected explicitly (writer and reader) instead of silently bypassing the `normalized=True` sum check (`abs(total - 1.0) > 0.01` is always `False` for `nan`).
