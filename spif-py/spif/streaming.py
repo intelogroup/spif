@@ -11,13 +11,18 @@ Wire format (strict superset of the SPIF file format):
     PAYLOAD(0x04) chunk          ← commit point — full assembled content
     [TRACE / ALTS / DELTA chunks]
     CHECKSUM(0xFF) chunk         ← SHA-256 trailer over ALL preceding bytes
+                                   (resumed streams: chained — see below)
     [SIGNATURE(0x07) chunk]      ← optional; covers everything before this chunk
 
 Backward compatibility
 ──────────────────────
 Existing SPIFReader v0.2 skips unknown chunk types (0x10, 0x12) and waits for
-PAYLOAD + CHECKSUM.  A streaming document is therefore readable by any v0.2
-reader without modification — it just ignores the partial/resume chunks.
+PAYLOAD + CHECKSUM.  A non-resumed streaming document is therefore readable
+by any v0.2 reader without modification — it just ignores the partial
+chunks.  A RESUMED stream is the deliberate exception: its CHECKSUM is
+chained to the resume token's body_hash (see the resume protocol below),
+so a plain reader fails closed with a checksum mismatch.  Resumed streams
+verify only through a SPIFStreamReader holding the consumer's token.
 
 Streaming reader usage
 ──────────────────────
@@ -72,6 +77,20 @@ The hash is trusted only when a side actually checks it:
     writer refuses construction unless SHA-256 of the prefix equals
     the token's hash.  ``verify_resume_token(token, prefix_bytes)``
     exposes the same check to any party holding the prefix.
+
+Chained checksum (SPIF-STREAM-RESUME-CROSSSTREAM-001): a writer created
+with ``resume_from`` computes the resumed stream's CHECKSUM as
+``SHA-256(body_hash ‖ resumed bytes)`` — the checksum commits to the
+original stream's confirmed prefix (identified by the token's body_hash)
+as well as to the resumed bytes.  A token-holding reader verifies the
+chain using its OWN token's body_hash, never the STREAM_RESUME chunk's
+claim alone: a stream whose checksum is not chained to the token's
+prefix — e.g. a foreign stream with the consumer's token claim
+transplanted into its STREAM_RESUME chunk and its checksum recomputed
+in the plain form — fails verification.
+The cost of the binding is standalone readability: a plain
+``SPIFReader`` (which holds no token) fails a resumed stream with a
+checksum mismatch — fail closed, by design.
 
 A STREAM_RESUME chunk is honoured at most once per reader, only before
 any partial_text has been emitted, and partials with seq below the
@@ -293,8 +312,12 @@ class SPIFStreamWriter:
         if present), then appends the CHECKSUM trailer.
 
         Returns all bytes from PAYLOAD through the end — append these to
-        whatever you've already sent and the complete stream is a valid
-        SPIF document that any SPIFReader can verify.
+        whatever you've already sent.  For a fresh stream the result is a
+        valid SPIF document that any SPIFReader can verify.  For a
+        RESUMED stream the CHECKSUM is chained to the resume token's
+        body_hash, so the bytes verify only through a SPIFStreamReader
+        holding the consumer's token; a plain SPIFReader fails closed
+        with a checksum mismatch (see the module docstring).
         """
         self._require_open()
         if self._committed:
@@ -364,8 +387,16 @@ class SPIFStreamWriter:
         tail = b"".join(tail_parts)
         self._body.extend(tail)
 
-        # CHECKSUM over the complete body
-        checksum = hashlib.sha256(self._body).digest()
+        # CHECKSUM over the complete body.  On a resumed stream the
+        # checksum is CHAINED to the resume token's body_hash —
+        # SHA-256(body_hash ‖ body) — so it commits to the original
+        # stream's confirmed prefix as well as to the resumed bytes,
+        # and only a reader holding the token can verify it.
+        if self._resume_hash is not None:
+            checksum = hashlib.sha256(
+                self._resume_hash + bytes(self._body)).digest()
+        else:
+            checksum = hashlib.sha256(self._body).digest()
         checksum_chunk = _raw_chunk(CHUNK_CHECKSUM, checksum)
 
         return tail + checksum_chunk
@@ -414,6 +445,9 @@ class SPIFStreamReader:
     partial_text; partials below the resume seq are rejected.  Before
     "verified" is emitted, the live-emitted partial text must reconcile
     with the verified payload (equality, or a suffix on resumed streams).
+    A resumed stream's CHECKSUM is chained to the resume token's
+    body_hash and is verified against this reader's own token — a
+    continuation chained to any other prefix fails closed.
 
     Typical usage (sync generator):
 
@@ -439,6 +473,7 @@ class SPIFStreamReader:
             self._expected_resume = _parse_resume_token(resume_token)
         self._allow_unbound_resume = allow_unbound_resume
         self._resumed = False
+        self._resume_body_hash: bytes | None = None  # accepted claim's hash
         self._emitted_partial = False
         self._seq_floor = 0
         # Live-emitted partial text per node, for payload binding at verify
@@ -646,6 +681,7 @@ class SPIFStreamReader:
                     self._state = "done"
                     return
                 self._resumed = True
+                self._resume_body_hash = body_hash
                 self._seq_floor = seq
                 token = _make_resume_token(seq, body_hash)
                 events.append(StreamEvent(
@@ -664,7 +700,22 @@ class SPIFStreamReader:
             full_bytes = bytes(self._buf[:payload_end])
             try:
                 from .reader import SPIFReader
-                doc = SPIFReader(require_signature=self._require_signature).decode(full_bytes)
+                # Resumed streams carry a chained checksum (module
+                # docstring): verify it against THIS reader's own token
+                # body_hash — never the STREAM_RESUME chunk's claim.
+                # In the legacy unbound opt-in there is no token, so the
+                # accepted claim is the only hash available.  A stream
+                # that never resumed keeps the plain standalone checksum.
+                prefix_hash = None
+                if self._resumed:
+                    if self._expected_resume is not None:
+                        prefix_hash = self._expected_resume[1]
+                    else:
+                        prefix_hash = self._resume_body_hash
+                doc = SPIFReader(
+                    require_signature=self._require_signature,
+                    checksum_prefix_hash=prefix_hash,
+                ).decode(full_bytes)
                 binding_error = self._partial_binding_error(doc)
                 if binding_error is not None:
                     events.append(StreamEvent(type="error", error=binding_error))

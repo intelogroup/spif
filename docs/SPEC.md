@@ -1116,7 +1116,7 @@ When `FLAG_ZSTD` is set (and `FLAG_COMPRESSED` is not), the same set of chunk pa
 
 ## 10. Streaming Protocol (SSPIF)
 
-When `FLAG_STREAMING` is set (`flags & 0b10000000`), the document was emitted token-by-token. A streaming document is a **valid SPIF document** — any v0.2 reader can parse it by skipping unknown chunks (`0x10`, `0x12`) and processing PAYLOAD + CHECKSUM normally.
+When `FLAG_STREAMING` is set (`flags & 0b10000000`), the document was emitted token-by-token. A non-resumed streaming document is a **valid SPIF document** — any v0.2 reader can parse it by skipping unknown chunks (`0x10`, `0x12`) and processing PAYLOAD + CHECKSUM normally. A **resumed** stream is the deliberate exception: its CHECKSUM is chained to the resume token's `body_hash` (§10.5), so a standalone reader MUST fail it with a checksum mismatch; it verifies only for a stream reader holding the consumer's resume token.
 
 ### 10.1 Stream Wire Format
 
@@ -1174,7 +1174,9 @@ Example: after confirming `seq=3` tokens from a stream, the consumer computes a 
 2. On reconnect, consumer sends the stored token to the producer out of band.
 3. Producer creates `SPIFStreamWriter(resume_from=token)` and calls `open()`, which emits a STREAM_RESUME chunk.
 4. Producer replays all tokens from index 0. `partial_text()` silently drops tokens whose seq is below the confirmed resume seq.
-5. The resulting byte stream is a valid SPIF document readable by any conformant reader.
+5. The resumed stream's CHECKSUM is **chained**: `SHA-256(body_hash ‖ resumed bytes)`, where `body_hash` is the resume token's hash of the original stream's confirmed prefix and `resumed bytes` are all bytes the resumed stream emits before the CHECKSUM chunk. The checksum therefore commits to the original prefix as well as to the continuation.
+6. A stream reader holding the consumer's token verifies the chained checksum using its **own** token's `body_hash` — never the STREAM_RESUME chunk's claim alone (the claim must still match the token exactly). A stream chained to a different prefix fails verification.
+7. The resulting byte stream is **not** a standalone-readable SPIF document: a reader without the token MUST fail it with a checksum mismatch (fail closed). This is deliberate — the binding in step 5 is exactly what a token-less reader cannot check.
 
 ### 10.6 Stream Reader Events
 

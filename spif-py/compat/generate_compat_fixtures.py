@@ -134,7 +134,7 @@ def _stream_doc(doc: SPIFDocument, tokens: list[str]) -> bytes:
     return b"".join(parts)
 
 
-def _resumed_stream_doc(doc: SPIFDocument, tokens: list[str]) -> tuple[bytes, int]:
+def _resumed_stream_doc(doc: SPIFDocument, tokens: list[str]) -> tuple[bytes, int, str]:
     first = SPIFStreamWriter()
     first.open(doc.provenance)
     first.partial_text(tokens[0], node_id=doc.payload[0].id)
@@ -147,7 +147,7 @@ def _resumed_stream_doc(doc: SPIFDocument, tokens: list[str]) -> tuple[bytes, in
         if maybe_chunk:
             parts.append(maybe_chunk)
     parts.append(resumed.commit(doc))
-    return b"".join(parts), 1
+    return b"".join(parts), 1, resume_token
 
 
 def _manifest_entry(name: str, filename: str, data: bytes, doc: SPIFDocument | None, **features: object) -> dict[str, object]:
@@ -291,7 +291,7 @@ def generate_fixtures(output_dir: str | Path | None = None) -> dict[str, object]
         {"signed": False, "signatures": 0, "compressed": False, "streaming": True, "partial_tokens": len(stream_tokens)},
     ))
 
-    resumed_bytes, resume_seq = _resumed_stream_doc(stream_doc, stream_tokens)
+    resumed_bytes, resume_seq, resume_token = _resumed_stream_doc(stream_doc, stream_tokens)
     fixtures.append((
         "resumed_streaming",
         resumed_bytes,
@@ -303,6 +303,7 @@ def generate_fixtures(output_dir: str | Path | None = None) -> dict[str, object]
             "streaming": True,
             "resumed": True,
             "resume_seq": resume_seq,
+            "resume_token": resume_token,
         },
     ))
 

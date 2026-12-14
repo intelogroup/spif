@@ -816,6 +816,17 @@ class SPIFReader:
         carries no ed25519 signature.  Use this in production pipelines where
         tamper-proof provenance is mandatory.  Default False (backward-compatible).
 
+    checksum_prefix_hash : bytes | None
+        When set (32 bytes), the CHECKSUM is verified as a *chained*
+        checksum: ``SHA-256(checksum_prefix_hash ‖ body)`` instead of the
+        plain ``SHA-256(body)``.  This is the SSPIF resume construction
+        (SPEC §10.5): a resumed stream's checksum commits to the original
+        stream's confirmed prefix — identified only by its SHA-256, the
+        resume token's ``body_hash`` — as well as to its own bytes.  Only
+        the streaming commit path passes this (with the stream reader's
+        own token hash); the standalone default stays the plain checksum,
+        so a plain reader fails closed on resumed streams.
+
     Security model reminder
     -----------------------
     SHA-256 checksums detect *accidental* corruption (bit rot, truncation, bad
@@ -832,7 +843,19 @@ class SPIFReader:
         revocation_list_path: str | Path | None = None,
         max_signature_age_seconds: int | None = None,
         require_pq: bool | None = None,
+        checksum_prefix_hash: bytes | None = None,
     ) -> None:
+        if checksum_prefix_hash is not None:
+            if not isinstance(checksum_prefix_hash, (bytes, bytearray, memoryview)):
+                raise ValueError(
+                    "checksum_prefix_hash must be bytes-like, got "
+                    f"{type(checksum_prefix_hash).__name__}")
+            checksum_prefix_hash = bytes(checksum_prefix_hash)
+            if len(checksum_prefix_hash) != 32:
+                raise ValueError(
+                    "checksum_prefix_hash must be 32 bytes (a SHA-256 "
+                    f"digest), got {len(checksum_prefix_hash)}")
+        self._checksum_prefix_hash = checksum_prefix_hash
         env_strict = os.environ.get("SPIF_REQUIRE_SIGNATURE", "").strip() in ("1", "true", "yes")
         self._require_signature = require_signature or env_strict
         # SPEC §7.9.2 gate mode: None (the default) and True =
@@ -908,7 +931,14 @@ class SPIFReader:
         body = data[:checksum_offset]
         _, csum_len = struct.unpack_from(">BI", data, checksum_offset)
         stored_checksum = data[checksum_offset + 5: checksum_offset + 5 + csum_len]
-        computed = hashlib.sha256(body).digest()
+        if self._checksum_prefix_hash is not None:
+            # Chained checksum (SSPIF resume, SPEC §10.5): the stored
+            # checksum commits to an earlier byte prefix — identified
+            # only by its SHA-256 — as well as to this document's own
+            # bytes.
+            computed = hashlib.sha256(self._checksum_prefix_hash + body).digest()
+        else:
+            computed = hashlib.sha256(body).digest()
         if not hmac.compare_digest(stored_checksum, computed):
             raise SPIFChecksumError(
                 f"Checksum mismatch: stored={stored_checksum.hex()}, "
