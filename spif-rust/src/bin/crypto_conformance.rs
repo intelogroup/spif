@@ -169,6 +169,8 @@ fn main() {
     let wp: WycheproofFile = serde_json::from_str(&wp_text).expect("parse wycheproof json");
 
     let mut total = 0;
+    let (mut n_valid, mut n_invalid, mut n_acceptable) = (0usize, 0usize, 0usize);
+    let (mut acc_accepted, mut acc_rejected) = (0usize, 0usize);
     let mut mismatches = Vec::new();
     for group in &wp.test_groups {
         let pk_bytes = hex_decode(&group.key.pk);
@@ -190,6 +192,20 @@ fn main() {
                 _ => false,
             };
 
+            match t.result.as_str() {
+                "valid" => n_valid += 1,
+                "invalid" => n_invalid += 1,
+                "acceptable" => {
+                    n_acceptable += 1;
+                    if actual_valid {
+                        acc_accepted += 1;
+                    } else {
+                        acc_rejected += 1;
+                    }
+                }
+                _ => {}
+            }
+
             // "acceptable" results are implementation-defined; don't fail on those.
             if t.result != "acceptable" && actual_valid != expect_valid {
                 mismatches.push((t.tc_id, t.result.clone(), actual_valid));
@@ -200,6 +216,10 @@ fn main() {
         "Wycheproof: {} tests, {} mismatches (excluding 'acceptable')",
         total,
         mismatches.len()
+    );
+    println!(
+        "  by expected result: {} valid, {} invalid, {} acceptable (acceptable: {} accepted, {} rejected)",
+        n_valid, n_invalid, n_acceptable, acc_accepted, acc_rejected
     );
     for (id, expected, actual) in mismatches.iter().take(20) {
         println!("  tcId {} expected={} actual_valid={}", id, expected, actual);
