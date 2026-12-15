@@ -56,7 +56,7 @@ fn find_python_with_spif_deps() -> Result<PathBuf> {
             .arg("-c")
             .arg(
                 "import importlib.util, sys; \
-                 ok = all(importlib.util.find_spec(m) for m in ('cbor2', 'cryptography')); \
+                 ok = all(importlib.util.find_spec(m) for m in ('cbor2', 'cryptography', 'msgpack')); \
                  raise SystemExit(0 if ok else 1)",
             )
             .output();
