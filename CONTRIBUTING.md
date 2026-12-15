@@ -15,8 +15,13 @@ Thanks for taking the time to contribute. This repo is a monorepo with three com
 **Python (`spif-py`):**
 ```bash
 cd spif-py
-pip install -e ".[dev]"
-pytest
+pip install -e ".[dev,pq]"   # pq: ML-DSA backend; 2 test files cannot import without it
+make test
+```
+
+Enable the pre-push gate (runs `make test` before every push) once per clone:
+```bash
+git config core.hooksPath .githooks
 ```
 
 **Rust (`spif-rust`):**
