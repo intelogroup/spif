@@ -35,7 +35,7 @@ PROMPT = "Reply with exactly the single word: pong"
 
 def _roundtrip(doc) -> str:
     data = SPIFWriter().encode(doc)
-    back = SPIFReader().read(data)
+    back = SPIFReader().decode(data)
     if not back.payload:
         raise AssertionError("round-tripped document has an empty payload")
     if back.content_id() != doc.content_id():
@@ -54,7 +54,7 @@ def _stream_roundtrip(gen) -> str:
     stream = b"".join(chunks)
     if not stream:
         raise AssertionError("stream produced no bytes")
-    SPIFReader().read(stream)  # streamed bytes must be a valid document
+    SPIFReader().decode(stream)  # streamed bytes must be a valid document
     return f"stream {len(stream)} bytes, final doc {'ok' if doc else 'missing'}"
 
 
