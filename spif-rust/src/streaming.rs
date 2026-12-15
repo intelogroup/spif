@@ -40,13 +40,19 @@ use anyhow::{anyhow, Result};
 use byteorder::{BigEndian, WriteBytesExt};
 use ciborium::ser::into_writer;
 use sha2::{Digest, Sha256};
+use base64::{engine::general_purpose::URL_SAFE, Engine as _};
 use std::collections::HashMap;
 
 pub const CHUNK_PARTIAL_TEXT: u8 = 0x10;
 pub const CHUNK_STREAM_META: u8 = 0x11;
 /// Announces a TraceStep's id + deps as soon as it's known, ahead of the
 /// full PAYLOAD chunk, so the reader can cycle-check incrementally.
-pub const CHUNK_PARTIAL_STEP: u8 = 0x12;
+///
+/// Wire id 0x13 (was 0x12 before 1.5.1): 0x12 is STREAM_RESUME in the spec
+/// (§10.3), and a resumed Python stream would have been misparsed here.
+pub const CHUNK_PARTIAL_STEP: u8 = 0x13;
+/// Resume point for a dropped stream: `{seq, body_hash}` (SPEC §10.3).
+pub const CHUNK_STREAM_RESUME: u8 = 0x12;
 pub const FLAG_STREAMING: u8 = 0b10000000;
 
 /// Caps on untrusted PARTIAL_STEP input. The incremental checker is
@@ -75,12 +81,56 @@ pub enum StreamEvent {
         text: String,
         seq: u32,
     },
+    /// A STREAM_RESUME chunk was accepted; the stream continues from `seq`.
+    Resumed { seq: u32, resume_token: String },
     /// A TraceStep's id + deps arrived and passed the incremental cycle check.
     StepAccepted { id: String },
     /// The full document has been verified (checksum matched).
     Verified { document: Box<SPIFDocument> },
     /// An unrecoverable error occurred; the stream is done.
     Error(String),
+}
+
+// ---------------------------------------------------------------------------
+// Resume token helpers (SPEC §10.4)
+// ---------------------------------------------------------------------------
+
+/// Encode `seq` + `body_hash` as a base64url resume token (48 chars).
+pub fn make_resume_token(seq: u32, body_hash: &[u8; 32]) -> String {
+    let mut raw = Vec::with_capacity(36);
+    raw.extend_from_slice(&seq.to_be_bytes());
+    raw.extend_from_slice(body_hash);
+    URL_SAFE.encode(raw)
+}
+
+/// Decode a resume token back to `(seq, body_hash)`.
+pub fn parse_resume_token(token: &str) -> Result<(u32, [u8; 32])> {
+    let raw = URL_SAFE
+        .decode(token)
+        .map_err(|e| anyhow!("Invalid resume token (base64 error): {e}"))?;
+    if raw.len() != 36 {
+        return Err(anyhow!(
+            "Invalid resume token length: expected 36 bytes (4 seq + 32 hash), got {}",
+            raw.len()
+        ));
+    }
+    let seq = u32::from_be_bytes(raw[..4].try_into().unwrap());
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&raw[4..]);
+    Ok((seq, hash))
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// True only when SHA-256 of `prefix_bytes` equals the body hash in `token`.
+/// A malformed token returns false — a predicate, not a parser.
+pub fn verify_resume_token(token: &str, prefix_bytes: &[u8]) -> bool {
+    match parse_resume_token(token) {
+        Ok((_, h)) => ct_eq(&Sha256::digest(prefix_bytes), &h),
+        Err(_) => false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -96,6 +146,8 @@ pub struct SPIFStreamWriter {
     seq: u32,
     opened: bool,
     committed: bool,
+    /// Set by `with_resume`: (confirmed seq, confirmed body hash).
+    resume: Option<(u32, [u8; 32])>,
 }
 
 impl Default for SPIFStreamWriter {
@@ -105,6 +157,7 @@ impl Default for SPIFStreamWriter {
             seq: 0,
             opened: false,
             committed: false,
+            resume: None,
         }
     }
 }
@@ -112,6 +165,36 @@ impl Default for SPIFStreamWriter {
 impl SPIFStreamWriter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Resume a dropped stream from the consumer's `token`. `open()` then
+    /// emits a STREAM_RESUME chunk, `partial_text()` skips seqs below the
+    /// confirmed seq, and the CHECKSUM is chained to the token's body hash
+    /// (`SHA-256(body_hash ‖ body)`), so only a token-holding reader verifies
+    /// it. When the producer still holds the original prefix bytes, pass
+    /// them as `prefix_bytes`: construction fails unless their SHA-256
+    /// equals the token's hash.
+    pub fn with_resume(token: &str, prefix_bytes: Option<&[u8]>) -> Result<Self> {
+        let (seq, hash) = parse_resume_token(token)?;
+        if let Some(prefix) = prefix_bytes {
+            if !ct_eq(&Sha256::digest(prefix), &hash) {
+                return Err(anyhow!(
+                    "resume_prefix_bytes do not hash to the resume token's body_hash — \
+                     refusing to resume from an unverified prefix"
+                ));
+            }
+        }
+        Ok(Self {
+            resume: Some((seq, hash)),
+            ..Self::default()
+        })
+    }
+
+    /// Token for the current position (call after `open()`, before `commit()`).
+    pub fn resume_token(&self) -> Result<String> {
+        self.require_open()?;
+        let hash: [u8; 32] = Sha256::digest(&self.body).into();
+        Ok(make_resume_token(self.seq, &hash))
     }
 
     /// Emit the stream header.  Must be called exactly once.
@@ -147,6 +230,13 @@ impl SPIFStreamWriter {
             parts.push(Self::cbor_chunk(CHUNK_PROVENANCE, p)?);
         }
 
+        if let Some((seq, hash)) = self.resume {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("seq", Value::Integer(seq.into()));
+            map.insert("body_hash", Value::Bytes(hash.to_vec()));
+            parts.push(Self::cbor_chunk(CHUNK_STREAM_RESUME, &map)?);
+        }
+
         let data: Vec<u8> = parts.into_iter().flatten().collect();
         self.body.extend_from_slice(&data);
         Ok(data)
@@ -157,6 +247,12 @@ impl SPIFStreamWriter {
         self.require_open()?;
         let seq = self.seq;
         self.seq += 1;
+        // Resume fast-forward: already confirmed by the consumer, not re-sent.
+        if let Some((floor, _)) = self.resume {
+            if seq < floor {
+                return Ok(Vec::new());
+            }
+        }
 
         let mut map = std::collections::BTreeMap::new();
         map.insert("node_id", Value::Text(node_id.to_string()));
@@ -205,7 +301,15 @@ impl SPIFStreamWriter {
         self.body.extend_from_slice(&tail_bytes);
 
         // Compute checksum over our accumulated body
-        let checksum = Sha256::digest(&self.body);
+        let checksum = match self.resume {
+            Some((_, hash)) => {
+                let mut h = Sha256::new();
+                h.update(hash);
+                h.update(&self.body);
+                h.finalize()
+            }
+            None => Sha256::digest(&self.body),
+        };
         let mut checksum_chunk = Vec::new();
         checksum_chunk.push(CHUNK_CHECKSUM);
         checksum_chunk.write_u32::<BigEndian>(checksum.len() as u32)?;
@@ -311,6 +415,14 @@ pub struct SPIFStreamReader {
     /// Live-emitted partial text per node, reconciled against the
     /// verified payload before `Verified` is emitted.
     partial_text: HashMap<String, String>,
+    /// The consumer's stored resume token, if any: a STREAM_RESUME chunk is
+    /// honoured only when its (seq, body_hash) matches this exactly.
+    expected_resume: Option<(u32, [u8; 32])>,
+    allow_unbound_resume: bool,
+    resumed: bool,
+    resume_body_hash: Option<[u8; 32]>,
+    emitted_partial: bool,
+    seq_floor: u32,
 }
 
 #[derive(PartialEq)]
@@ -331,11 +443,34 @@ impl Default for SPIFStreamReader {
             step_count: 0,
             last_seq: HashMap::new(),
             partial_text: HashMap::new(),
+            expected_resume: None,
+            allow_unbound_resume: false,
+            resumed: false,
+            resume_body_hash: None,
+            emitted_partial: false,
+            seq_floor: 0,
         }
     }
 }
 
 impl SPIFStreamReader {
+    /// Reader bound to the consumer's stored resume `token`: a STREAM_RESUME
+    /// chunk must match it exactly, and the resumed stream's chained CHECKSUM
+    /// is verified against the token's own body hash.
+    pub fn with_resume_token(token: &str) -> Result<Self> {
+        Ok(Self {
+            expected_resume: Some(parse_resume_token(token)?),
+            ..Self::default()
+        })
+    }
+
+    /// Legacy opt-in: honour a STREAM_RESUME chunk without a stored token,
+    /// trusting the chunk's own claim. Off by default.
+    pub fn allow_unbound_resume(mut self, allow: bool) -> Self {
+        self.allow_unbound_resume = allow;
+        self
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -475,8 +610,8 @@ impl SPIFStreamReader {
     /// its emitted partials must equal the node's payload value. Returns
     /// an error string when the live layer and the verified document
     /// diverge, else None. Streams that emitted no partials are
-    /// unaffected. (The Rust reader has no resume protocol, so the
-    /// Python resumed-stream suffix rule does not apply here.)
+    /// unaffected. On a resumed stream the concatenation must be a suffix
+    /// of the payload value.
     fn partial_binding_error(&self, doc: &SPIFDocument) -> Option<String> {
         if self.partial_text.is_empty() {
             return None;
@@ -494,7 +629,16 @@ impl SPIFStreamReader {
                      verified payload value is not a string"
                 ));
             };
-            if streamed != value {
+            if self.resumed {
+                // Only the post-resume partials are visible to this reader;
+                // the earlier stream delivered the prefix.
+                if !value.ends_with(streamed.as_str()) {
+                    return Some(format!(
+                        "resumed partial_text for node '{node_id}' is not a \
+                         suffix of the verified payload value"
+                    ));
+                }
+            } else if streamed != value {
                 return Some(format!(
                     "partial_text for node '{node_id}' does not match the \
                      verified payload value"
@@ -549,6 +693,92 @@ impl SPIFStreamReader {
         Ok((id, deps))
     }
 
+    /// Strictly decode and bind a STREAM_RESUME chunk (SPIF-RESUME-TYPE-001):
+    /// `seq` is an integer in u32 range, `body_hash` exactly 32 bytes, no
+    /// coercion; honoured at most once, only before any partial_text.
+    fn handle_resume(&mut self, payload: &[u8], events: &mut Vec<StreamEvent>) {
+        let mut fail = |this: &mut Self, msg: String| {
+            events.push(StreamEvent::Error(msg));
+            this.state = ReaderState::Done;
+        };
+        let value: ciborium::value::Value = match ciborium::de::from_reader(payload) {
+            Ok(v) => v,
+            Err(e) => return fail(self, format!("Malformed STREAM_RESUME chunk: {e}")),
+        };
+        let ciborium::value::Value::Map(fields) = value else {
+            return fail(self, "Malformed STREAM_RESUME chunk: not a CBOR map".to_string());
+        };
+        let mut seq: u32 = 0;
+        let mut raw_hash: Option<Vec<u8>> = None;
+        for (k, v) in &fields {
+            let ciborium::value::Value::Text(key) = k else { continue };
+            match (key.as_str(), v) {
+                ("seq", ciborium::value::Value::Integer(n)) => match u32::try_from(*n) {
+                    Ok(n) => seq = n,
+                    Err(_) => {
+                        let n: i128 = (*n).into();
+                        return fail(self, format!("STREAM_RESUME seq must be an int, got {n}"));
+                    }
+                },
+                ("seq", other) => {
+                    return fail(self, format!("STREAM_RESUME seq must be an int, got {other:?}"))
+                }
+                ("body_hash", ciborium::value::Value::Bytes(b)) => raw_hash = Some(b.clone()),
+                ("body_hash", other) => {
+                    return fail(
+                        self,
+                        format!("STREAM_RESUME body_hash must be bytes, got {other:?}"),
+                    )
+                }
+                _ => {}
+            }
+        }
+        let raw_hash = raw_hash.unwrap_or_default();
+        let Ok(body_hash) = <[u8; 32]>::try_from(raw_hash.as_slice()) else {
+            return fail(
+                self,
+                format!("STREAM_RESUME body_hash must be 32 bytes, got {}", raw_hash.len()),
+            );
+        };
+        if self.resumed {
+            return fail(self, "STREAM_RESUME received after this stream already resumed".into());
+        }
+        if self.emitted_partial {
+            return fail(
+                self,
+                "STREAM_RESUME received after partial_text was already emitted".into(),
+            );
+        }
+        match self.expected_resume {
+            Some((exp_seq, exp_hash)) => {
+                if seq != exp_seq || !ct_eq(&body_hash, &exp_hash) {
+                    return fail(
+                        self,
+                        "STREAM_RESUME (seq, body_hash) does not match the resume token \
+                         held by this reader"
+                            .into(),
+                    );
+                }
+            }
+            None if !self.allow_unbound_resume => {
+                return fail(
+                    self,
+                    "STREAM_RESUME received but this reader holds no resume token \
+                     (use with_resume_token(..) or allow_unbound_resume(true))"
+                        .into(),
+                );
+            }
+            None => {}
+        }
+        self.resumed = true;
+        self.resume_body_hash = Some(body_hash);
+        self.seq_floor = seq;
+        events.push(StreamEvent::Resumed {
+            seq,
+            resume_token: make_resume_token(seq, &body_hash),
+        });
+    }
+
     fn dispatch(
         &mut self,
         chunk_type: u8,
@@ -564,6 +794,15 @@ impl SPIFStreamReader {
                         // reader): seq must strictly increase per node —
                         // a replayed or reordered seq fails closed
                         // instead of being emitted as fresh text.
+                        if seq < self.seq_floor {
+                            events.push(StreamEvent::Error(format!(
+                                "PARTIAL_TEXT seq {seq} for node '{node_id}' is below the \
+                                 resume seq {} (already delivered before the resume — replay)",
+                                self.seq_floor
+                            )));
+                            self.state = ReaderState::Done;
+                            return;
+                        }
                         if let Some(&last) = self.last_seq.get(&node_id) {
                             if seq <= last {
                                 events.push(StreamEvent::Error(format!(
@@ -575,6 +814,7 @@ impl SPIFStreamReader {
                             }
                         }
                         self.last_seq.insert(node_id.clone(), seq);
+                        self.emitted_partial = true;
                         self.partial_text
                             .entry(node_id.clone())
                             .or_default()
@@ -587,6 +827,8 @@ impl SPIFStreamReader {
                     }
                 }
             }
+
+            CHUNK_STREAM_RESUME => self.handle_resume(payload, events),
 
             CHUNK_PARTIAL_STEP => {
                 self.step_count += 1;
@@ -626,9 +868,19 @@ impl SPIFStreamReader {
             CHUNK_CHECKSUM => {
                 // Stream complete — decode full accumulated buffer
                 let full = &self.buf[..payload_end];
+                // A resumed stream's CHECKSUM is chained to the prefix hash:
+                // verify against THIS reader's own token, never the chunk's
+                // claim (unless the legacy unbound opt-in is the only source).
+                let prefix_hash = if self.resumed {
+                    self.expected_resume
+                        .map(|(_, h)| h)
+                        .or(self.resume_body_hash)
+                } else {
+                    None
+                };
                 let reader = SPIFReader {
                     require_signature: self.require_signature,
-                    checksum_prefix_hash: None,
+                    checksum_prefix_hash: prefix_hash,
                 };
                 match reader.read(full) {
                     Ok(doc) => {
