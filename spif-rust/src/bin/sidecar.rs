@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -565,6 +566,23 @@ fn system_time_ms() -> u64 {
 /// Upper bound on upstream response bodies the sidecar will buffer (64 MiB).
 const MAX_UPSTREAM_BODY: u64 = 64 * 1024 * 1024;
 
+/// Upper bound on client request bodies the sidecar will buffer (64 MiB).
+const MAX_REQUEST_BODY: u64 = 64 * 1024 * 1024;
+
+/// Default end-to-end timeout for an upstream call. Without one, a hung
+/// upstream pins a worker thread forever and 8 stuck calls stall the sidecar.
+/// Override with SPIF_SIDECAR_UPSTREAM_TIMEOUT_SECS.
+const DEFAULT_UPSTREAM_TIMEOUT_SECS: u64 = 30;
+
+fn upstream_timeout() -> Duration {
+    let secs = env::var("SPIF_SIDECAR_UPSTREAM_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_UPSTREAM_TIMEOUT_SECS);
+    Duration::from_secs(secs)
+}
+
 fn handle_proxy_request(
     upstream_url: &str,
     evaluator: &PolicyEvaluator,
@@ -585,12 +603,25 @@ fn handle_proxy_request(
         }
     }
 
+    // Reject oversized bodies up front when the length is declared, and cap
+    // the read regardless so a lying or chunked client cannot exhaust memory.
+    if req.body_length().map_or(false, |n| n as u64 > MAX_REQUEST_BODY) {
+        let resp = tiny_http::Response::from_string("Payload Too Large").with_status_code(413);
+        req.respond(resp)?;
+        return Ok(());
+    }
     let mut req_body = Vec::new();
-    req.as_reader().read_to_end(&mut req_body)?;
+    req.as_reader().take(MAX_REQUEST_BODY + 1).read_to_end(&mut req_body)?;
+    if req_body.len() as u64 > MAX_REQUEST_BODY {
+        let resp = tiny_http::Response::from_string("Payload Too Large").with_status_code(413);
+        req.respond(resp)?;
+        return Ok(());
+    }
 
     // Non-2xx upstream statuses are relayed to the client, not treated as errors.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .timeout_global(Some(upstream_timeout()))
         .build()
         .into();
 
