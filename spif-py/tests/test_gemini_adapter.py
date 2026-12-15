@@ -28,6 +28,30 @@ from spif.streaming import iter_events
 from spif.types import Distribution
 
 
+@pytest.fixture(autouse=True)
+def _legacy_gemini_sdk_stub(monkeypatch):
+    """Stand in for the deprecated google-generativeai when it is not installed.
+
+    The adapter's legacy path only needs ``genai.GenerationConfig(**config)``.
+    """
+    import importlib.util
+    import sys
+    import types
+
+    try:
+        found = importlib.util.find_spec("google.generativeai") is not None
+    except ModuleNotFoundError:
+        found = False
+    if found:
+        return
+    import google
+
+    stub = types.ModuleType("google.generativeai")
+    stub.GenerationConfig = lambda **kw: SimpleNamespace(**kw)
+    monkeypatch.setitem(sys.modules, "google.generativeai", stub)
+    monkeypatch.setattr(google, "generativeai", stub, raising=False)
+
+
 # ---------------------------------------------------------------------------
 # Helpers: minimal Gemini response objects
 # ---------------------------------------------------------------------------
