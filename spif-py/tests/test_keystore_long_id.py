@@ -47,10 +47,28 @@ def test_traversal_id_stays_inside_store(tmp_path):
     assert not (tmp_path / "evil.pub").exists()
     assert not list(tmp_path.glob("*.pub"))
 
+def _fs_is_case_insensitive(directory) -> bool:
+    probe = directory / "CaseProbe"
+    probe.write_bytes(b"")
+    try:
+        return (directory / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
 def test_case_spellings_distinct(tmp_path):
     ks = SPIFKeyStore(tmp_path / "k")
     ks.add_key("Alice", ALICE)
     assert ks.get_key("alice") is None
+    if _fs_is_case_insensitive(tmp_path):
+        # Filenames cannot coexist: fail closed, never alias or overwrite.
+        with pytest.raises(ValueError):
+            ks.add_key("alice", BOB)
+        assert ks.get_key("Alice") == ALICE
+        assert ks.get_key("alice") is None
+        assert not ks.remove_key("alice")
+        assert ks.get_key("Alice") == ALICE
+        return
     ks.add_key("alice", BOB)
     assert ks.get_key("Alice") == ALICE
     assert ks.get_key("alice") == BOB

@@ -65,7 +65,7 @@ def check_anthropic() -> str:
     import anthropic
     from spif.adapters.anthropic_adapter import AnthropicSPIFAdapter
 
-    model = os.environ.get("SPIF_SMOKE_ANTHROPIC_MODEL", "claude-haiku-4-5")
+    model = os.environ.get("SPIF_SMOKE_ANTHROPIC_MODEL", "claude-haiku-5-5")
     ad = AnthropicSPIFAdapter(anthropic.Anthropic(), model=model, max_tokens=64)
     return f"complete: {_roundtrip(ad.complete(PROMPT))}; {_stream_roundtrip(ad.stream(PROMPT))}"
 

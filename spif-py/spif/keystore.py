@@ -177,6 +177,7 @@ class SPIFKeyStore:
                 f"would exceed the keystore length limit (key_id length "
                 f"{len(key_id)})"
             )
+        self._reject_case_alias(path, key_id)
         path.write_bytes(raw)
 
     def _entry_path(self, key_id: str, suffix: str) -> Path | None:
@@ -191,6 +192,26 @@ class SPIFKeyStore:
             return None
         return self._root / f"{slug}{suffix}"
 
+    def _exists_exact(self, path: Path) -> bool:
+        """True only if an entry with exactly this filename exists.
+
+        On a case-insensitive filesystem ``path.exists()`` is also true for
+        a differently-cased sibling, which would alias two distinct key_ids
+        (key identity confusion). Treat such a hit as absent.
+        """
+        if not path.exists():
+            return False
+        return path.name in os.listdir(self._root)
+
+    def _reject_case_alias(self, path: Path, key_id: str) -> None:
+        """Refuse to write over a differently-cased entry (case-insensitive FS)."""
+        if path.exists() and not self._exists_exact(path):
+            raise ValueError(
+                f"key_id {key_id!r} collides with an existing entry that "
+                f"differs only by letter case; this keystore filesystem is "
+                f"case-insensitive"
+            )
+
     def get_key(self, key_id: str) -> bytes | None:
         """Return the raw 32-byte public key for key_id, or None if not found.
 
@@ -199,7 +220,7 @@ class SPIFKeyStore:
         entry, not a key (SPIF-KEYSTORE-ENTRY-SHAPE-001 — the same
         length discipline get_hybrid_key already applies)."""
         path = self._entry_path(key_id, ".pub")
-        if path is None or not path.exists():
+        if path is None or not self._exists_exact(path):
             return None
         raw = path.read_bytes()
         if len(raw) != 32:
@@ -220,7 +241,7 @@ class SPIFKeyStore:
         removed = False
         for suffix in (".pub", ".hyb"):
             path = self._entry_path(key_id, suffix)
-            if path is not None and path.exists():
+            if path is not None and self._exists_exact(path):
                 path.unlink()
                 removed = True
         return removed
@@ -284,6 +305,7 @@ class SPIFKeyStore:
                 f"would exceed the keystore length limit (key_id length "
                 f"{len(key_id)})"
             )
+        self._reject_case_alias(path, key_id)
         path.write_bytes(ed_raw + ml_raw)
 
     def get_hybrid_key(self, key_id: str) -> tuple[bytes, bytes] | None:
@@ -291,7 +313,7 @@ class SPIFKeyStore:
         from .pq_hybrid import HYBRID_PUBLIC_KEY_LEN
 
         path = self._entry_path(key_id, ".hyb")
-        if path is None or not path.exists():
+        if path is None or not self._exists_exact(path):
             return None
         raw = path.read_bytes()
         if len(raw) != HYBRID_PUBLIC_KEY_LEN:

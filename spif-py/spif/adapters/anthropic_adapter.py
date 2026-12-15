@@ -47,6 +47,7 @@ Pass `confidence_override=Distribution(...)` to set your own.
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections.abc import Generator, AsyncGenerator
 from typing import Any
@@ -92,11 +93,37 @@ def _temperature_is_deprecated(model: str) -> bool:
     ))
 
 
+def _sdk_accepts_temperature(client: Any) -> bool:
+    """Return whether the installed SDK's messages methods take ``temperature``.
+
+    Newer SDKs drop the parameter from ``create``/``stream`` signatures, so
+    passing it raises ``TypeError``. Unknown or ``**kwargs`` signatures count
+    as accepting it.
+    """
+    messages = getattr(client, "messages", None)
+    for name in ("create", "stream"):
+        fn = getattr(messages, name, None)
+        if fn is None:
+            continue
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            continue
+        if "temperature" not in params and not any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            return False
+    return True
+
+
 def _set_temperature_if_supported(
-    request_params: dict[str, Any], model: str, temperature: float
+    request_params: dict[str, Any],
+    model: str,
+    temperature: float,
+    sdk_supported: bool = True,
 ) -> None:
-    """Add temperature only for models whose API accepts the parameter."""
-    if not _temperature_is_deprecated(model):
+    """Add temperature only when both the model's API and the SDK accept it."""
+    if sdk_supported and not _temperature_is_deprecated(model):
         request_params["temperature"] = temperature
 
 
@@ -238,6 +265,7 @@ class AnthropicSPIFAdapter:
         self._model = model
         self._max_tokens = max_tokens
         self._temperature = temperature
+        self._sdk_temperature = _sdk_accepts_temperature(client)
         self._confidence = confidence_override or _DEFAULT_CONFIDENCE
         self._context_ref = context_ref
         self._tools = tools
@@ -303,9 +331,13 @@ class AnthropicSPIFAdapter:
                 "budget_tokens": thinking_budget_tokens,
             }
             # Temperature must be 1.0 when extended thinking is enabled.
-            _set_temperature_if_supported(request_params, use_model, 1.0)
+            _set_temperature_if_supported(
+                request_params, use_model, 1.0, self._sdk_temperature
+            )
         else:
-            _set_temperature_if_supported(request_params, use_model, self._temperature)
+            _set_temperature_if_supported(
+                request_params, use_model, self._temperature, self._sdk_temperature
+            )
 
         with self._client.messages.stream(**request_params) as stream:
             for event in stream:
@@ -378,9 +410,13 @@ class AnthropicSPIFAdapter:
                 "type":          "enabled",
                 "budget_tokens": thinking_budget_tokens,
             }
-            _set_temperature_if_supported(request_params, use_model, 1.0)
+            _set_temperature_if_supported(
+                request_params, use_model, 1.0, self._sdk_temperature
+            )
         else:
-            _set_temperature_if_supported(request_params, use_model, self._temperature)
+            _set_temperature_if_supported(
+                request_params, use_model, self._temperature, self._sdk_temperature
+            )
 
         async with self._client.messages.stream(**request_params) as stream:
             async for event in stream:
@@ -451,9 +487,13 @@ class AnthropicSPIFAdapter:
                 "type":          "enabled",
                 "budget_tokens": thinking_budget_tokens,
             }
-            _set_temperature_if_supported(request_params, use_model, 1.0)
+            _set_temperature_if_supported(
+                request_params, use_model, 1.0, self._sdk_temperature
+            )
         else:
-            _set_temperature_if_supported(request_params, use_model, self._temperature)
+            _set_temperature_if_supported(
+                request_params, use_model, self._temperature, self._sdk_temperature
+            )
         if effective_tools:
             request_params["tools"] = effective_tools
             request_params["tool_choice"] = {"type": "auto"}
