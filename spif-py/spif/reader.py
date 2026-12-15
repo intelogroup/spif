@@ -479,6 +479,11 @@ def _scan_cbor(data: bytes, chunk_name: str, *, canonical: bool,
                 return
             frame = stack[-1]
             if frame[1] and frame[2]:  # map frame expecting a key
+                # Scalar keys only (ints, byte/text strings, simple values,
+                # floats). Compound keys (arrays, maps, tags) are a
+                # hash-collision DoS surface and never occur in SPIF.
+                if data[start] >> 5 in (4, 5, 6):
+                    fail("map key is a compound item (array, map or tag)")
                 identity = _key_identity(data[start:end])
                 if identity in frame[3]:
                     fail_duplicate_key()

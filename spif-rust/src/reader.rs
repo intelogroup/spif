@@ -686,6 +686,11 @@ impl CborFormScan<'_> {
             {
                 let frame = self.stack.last_mut().unwrap();
                 if frame.is_map && frame.next_is_key {
+                    // Scalar keys only; compound keys (array/map/tag) are a
+                    // hash-collision DoS surface (parity with spif-py).
+                    if matches!(self.data[start] >> 5, 4 | 5 | 6) {
+                        return Err(self.fail("map key is a compound item (array, map or tag)"));
+                    }
                     let identity = key_identity(&self.data[start..end]);
                     if !frame.seen_keys.insert(identity) {
                         return Err(self.fail_duplicate_key());

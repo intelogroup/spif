@@ -583,8 +583,16 @@ fn upstream_timeout() -> Duration {
     Duration::from_secs(secs)
 }
 
+/// Fail-closed mode: an upstream `x-spif` header that is not valid base64 is
+/// blocked (403 + BLOCK FPR) instead of being passed through unvalidated.
+/// Enable with `--strict-header` or SPIF_SIDECAR_STRICT_HEADER=1.
+fn strict_header_enabled(flag: bool) -> bool {
+    flag || env::var("SPIF_SIDECAR_STRICT_HEADER").map_or(false, |v| v == "1" || v == "true")
+}
+
 fn handle_proxy_request(
     upstream_url: &str,
+    strict_header: bool,
     evaluator: &PolicyEvaluator,
     mut req: tiny_http::Request,
 ) -> Result<()> {
@@ -651,11 +659,24 @@ fn handle_proxy_request(
                 .read_to_vec()?;
 
             if let Some(b64_spif) = x_spif {
-                if let Ok(raw_spif) = STANDARD.decode(b64_spif) {
-                    let val_res = evaluator.validate_document(&raw_spif);
-                    if val_res.status != "valid" {
+                match STANDARD.decode(b64_spif) {
+                    Ok(raw_spif) => {
+                        let val_res = evaluator.validate_document(&raw_spif);
+                        if val_res.status != "valid" {
+                            return return_fpr_block(req, &val_res, evaluator);
+                        }
+                    }
+                    Err(e) if strict_header => {
+                        let val_res = ValidationResult {
+                            status: "invalid".to_string(),
+                            failure_code: Some("SPIF_ERROR_FORMAT".to_string()),
+                            failure_reason: Some(format!("x-spif header is not valid base64: {e}")),
+                            document_id: None,
+                            provenance: None,
+                        };
                         return return_fpr_block(req, &val_res, evaluator);
                     }
+                    Err(_) => {}
                 }
             }
 
@@ -716,6 +737,7 @@ fn main() -> Result<()> {
     let mut policy_path = None;
     let mut keystore = None;
     let mut crl_url = None;
+    let mut strict_flag = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -735,6 +757,10 @@ fn main() -> Result<()> {
             "--keystore" => {
                 keystore = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--strict-header" => {
+                strict_flag = true;
+                i += 1;
             }
             "--crl-url" => {
                 crl_url = Some(args[i + 1].clone());
@@ -776,6 +802,7 @@ fn main() -> Result<()> {
         println!("[INFO] Upstream configured to forward requests to: {}", up);
     }
 
+    let strict_header = strict_header_enabled(strict_flag);
     let thread_count = 8;
     let mut threads = Vec::new();
     for _ in 0..thread_count {
@@ -802,7 +829,7 @@ fn main() -> Result<()> {
                     .with_status_code(410);
                     let _ = req.respond(response);
                 } else if let Some(ref up) = upstream {
-                    if let Err(e) = handle_proxy_request(up, &evaluator, req) {
+                    if let Err(e) = handle_proxy_request(up, strict_header, &evaluator, req) {
                         eprintln!("[ERROR] Proxy error: {}", e);
                     }
                 } else {

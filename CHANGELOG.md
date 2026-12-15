@@ -5,7 +5,12 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 ## [Unreleased]
 
 ### Added
+- Sidecar `--strict-header` / `SPIF_SIDECAR_STRICT_HEADER=1`: fail closed (403 + BLOCK FPR) when the upstream `x-spif` header is not valid base64.
+- `spif-rust/tests/sidecar_limits.rs`: black-box tests for the upstream timeout, the request body cap and strict-header mode.
 - Rust: `SPIFReader::with_checksum_prefix_hash` verifies the resume-chained CHECKSUM of a resumed stream (SPIF-STREAM-RESUME-CROSSSTREAM-001 parity with the Python `SPIFReader(checksum_prefix_hash=...)`). A plain reader still fails closed on a resumed stream. The Rust `SPIFStreamReader` has no resume protocol yet.
+
+### Security
+- Python and Rust readers reject compound (array, map, tag) CBOR map keys in every chunk, restoring the hardening lost when cbor2 6.x dropped `strict_hashable_types`.
 
 ### Fixed
 - Sidecar: upstream calls time out after 30 s (`SPIF_SIDECAR_UPSTREAM_TIMEOUT_SECS` to override); previously a hung upstream pinned all 8 workers. Client request bodies are capped at 64 MiB and answered with 413; previously they were buffered without limit.

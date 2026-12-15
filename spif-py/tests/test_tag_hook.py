@@ -32,3 +32,18 @@ def test_embedding_unwrapped_and_unknown_tag_passthrough():
 def test_end_to_end_decode_uses_hook():
     data = cbor2.dumps(cbor2.CBORTag(TAG_NODEREF, "abc"))
     assert isinstance(cbor2.loads(data, tag_hook=_tag_hook), NodeRef)
+
+
+def test_decoder_rejects_non_text_map_keys():
+    """Compound map keys are rejected (hash-collision DoS surface); scalar keys,
+    including the integer keys some conformance vectors use, still decode."""
+    import pytest
+    from spif.reader import SPIFFormatError, _cbor_load
+
+    for bad in ({(1, 2): "x"}, {cbor2.CBORTag(1000, "a"): "x"}):
+        with pytest.raises(SPIFFormatError):
+            _cbor_load(cbor2.dumps(bad), "PAYLOAD")
+
+    good = cbor2.dumps({"a": 1, b"b": 2})
+    assert _cbor_load(good, "PAYLOAD") == {"a": 1, b"b": 2}
+    assert _cbor_load(cbor2.dumps({1: "x"}), "PAYLOAD") == {1: "x"}
