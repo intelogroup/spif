@@ -10,8 +10,7 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 # now — those need a human triage pass (upgrade or accept-with-reason) before we
 # turn them into hard failures, same reasoning as leaving license bans loose below.
 yanked = "deny"
-ignore = [
-]
+ignore = []
 
 [licenses]
 version = 2

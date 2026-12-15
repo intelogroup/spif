@@ -2,6 +2,16 @@
 
 All notable changes to SPIF are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Rust: `SPIFReader::with_checksum_prefix_hash` verifies the resume-chained CHECKSUM of a resumed stream (SPIF-STREAM-RESUME-CROSSSTREAM-001 parity with the Python `SPIFReader(checksum_prefix_hash=...)`). A plain reader still fails closed on a resumed stream. The Rust `SPIFStreamReader` has no resume protocol yet.
+
+### Fixed
+- Sidecar: upstream calls time out after 30 s (`SPIF_SIDECAR_UPSTREAM_TIMEOUT_SECS` to override); previously a hung upstream pinned all 8 workers. Client request bodies are capped at 64 MiB and answered with 413; previously they were buffered without limit.
+- `examples/fixtures/` regenerated: the old samples carried both SIGNATURE and MULTISIG chunks, which the hardened reader rejects, so the README quick-start failed. The README now verifies the (ed25519-only) sample with `--classical`; the default policy requires a post-quantum signature.
+- CI: `rust-test.txt` lists every wheel hash for cffi, cryptography and msgpack (previously a single hash each) and no longer carries a duplicate cbor2 line; the unused RUSTSEC-2024-0449 ignore was dropped.
+
 ## [1.5.0] - 2026-12-14
 
 ### Changed

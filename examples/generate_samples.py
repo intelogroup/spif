@@ -8,13 +8,13 @@ import base64
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "spif"))
 
 from spif import SPIFDocument, Node, NodeRef, Distribution, TraceStep, TaskInfo, Provenance, Signature, SPIFWriter, SPIFReader
-from spif.crypto import derive_key_from_mnemonic
+from spif.crypto import derive_key_from_mnemonic, sign_document
 from spif.format import CHUNK_CHECKSUM
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 def create_samples():
     print("Generating fresh SIF/SPIF sample files...")
-    output_dir = os.path.join(os.path.dirname(__file__), "fixtures")
+    output_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "fixtures")
     os.makedirs(output_dir, exist_ok=True)
     
     # 1. Create a premium SPIF Document with all new fields: task_info, multi-signatures, and provenance
@@ -70,57 +70,19 @@ def create_samples():
         )
     )
 
-    # We will derive two distinct Ed25519 keys for multi-signature verification
+    # A SPIF document carries exactly one attestation (SIGNATURE or MULTISIG,
+    # never both), so sign once with a deterministic key. sign_document() does
+    # the two-pass encode and leaves doc.signature set to the real signature.
     key_primary = derive_key_from_mnemonic(
         "medical expert diagnostic consensus key primary medical team hsdrt 2026",
         passphrase="haiti-consortium"
     )
-    key_secondary = derive_key_from_mnemonic(
-        "secondary auditor validation signature clinical research partner expert 2026",
-        passphrase="haiti-consortium"
-    )
-
-    # Get public key base64 encodings
-    pub_bytes_primary = key_primary.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    pub_b64_primary = base64.b64encode(pub_bytes_primary).decode()
-
-    pub_bytes_secondary = key_secondary.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    pub_b64_secondary = base64.b64encode(pub_bytes_secondary).decode()
-
-    # Encode with placeholder signatures to locate signature chunks
     writer = SPIFWriter()
-    doc.signatures = [
-        Signature(algorithm="ed25519", signer=pub_b64_primary, signature=b"\x00" * 64, key_id="pubkey-01"),
-        Signature(algorithm="ed25519", signer=pub_b64_secondary, signature=b"\x00" * 64, key_id="pubkey-02")
-    ]
-    doc.signature = doc.signatures[0] # back-compat field
+    # Classical ed25519 only: the quick-start fixture is deterministic and is
+    # verified with `spif verify --classical` (the default policy requires a
+    # post-quantum signature and reports classical-only artifacts UNVERIFIABLE).
+    valid_bytes = sign_document(doc, key_primary)
 
-    dummy_encoded = writer.encode(doc)
-
-    # Find offsets for signature chunks
-    offset = len(b"\x89SPIF\r\n\x1a\n") + 2
-    sig_offsets = []
-    while offset < len(dummy_encoded):
-        ct, ln = struct.unpack_from(">BI", dummy_encoded, offset)
-        if ct in (0x07, 0x08): # CHUNK_SIGNATURE or CHUNK_MULTISIG
-            sig_offsets.append(offset)
-        if ct == 0xFF: # CHUNK_CHECKSUM
-            break
-        offset += 5 + ln
-
-    # We sign the body up to the first signature chunk
-    body_to_sign = dummy_encoded[:sig_offsets[0]]
-    sig1 = key_primary.sign(body_to_sign)
-    sig2 = key_secondary.sign(body_to_sign)
-
-    doc.signatures = [
-        Signature(algorithm="ed25519", signer=pub_b64_primary, signature=sig1, key_id="pubkey-01"),
-        Signature(algorithm="ed25519", signer=pub_b64_secondary, signature=sig2, key_id="pubkey-02")
-    ]
-    doc.signature = doc.signatures[0]
-
-    # Write valid output
-    valid_bytes = writer.encode(doc)
     with open(os.path.join(output_dir, "sample_valid.spif"), "wb") as f:
         f.write(valid_bytes)
     print("Created sample_valid.spif")

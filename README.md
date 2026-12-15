@@ -75,12 +75,14 @@ see in practice:
 ```bash
 # Validate structure and verify signatures
 PYTHONPATH=spif-py python3 -m spif.cli validate examples/fixtures/sample_valid.spif
-PYTHONPATH=spif-py python3 -m spif.cli verify examples/fixtures/sample_valid.spif
+PYTHONPATH=spif-py python3 -m spif.cli verify --classical examples/fixtures/sample_valid.spif
 # OK
 # VALID
+# (the sample is ed25519-only; without --classical the default policy requires a
+#  post-quantum signature and reports it UNVERIFIABLE)
 
 # A changed payload is rejected
-PYTHONPATH=spif-py python3 -m spif.cli verify examples/fixtures/sample_tampered.spif
+PYTHONPATH=spif-py python3 -m spif.cli verify --classical examples/fixtures/sample_tampered.spif
 # INVALID signature verification failed
 ```
 
