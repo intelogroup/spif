@@ -90,7 +90,7 @@ fn find_python() -> Result<PathBuf> {
     for candidate in ["python3", "python", "/usr/bin/python3"] {
         let output = Command::new(candidate)
             .arg("-c")
-            .arg("import importlib.util; raise SystemExit(0 if all(importlib.util.find_spec(m) for m in ('cbor2','cryptography')) else 1)")
+            .arg("import importlib.util; raise SystemExit(0 if all(importlib.util.find_spec(m) for m in ('cbor2','cryptography','msgpack')) else 1)")
             .output();
         if let Ok(output) = output {
             if output.status.success() {
@@ -98,7 +98,7 @@ fn find_python() -> Result<PathBuf> {
             }
         }
     }
-    Err(anyhow!("no Python with cbor2+cryptography; set SPIF_PYTHON"))
+    Err(anyhow!("no Python with cbor2+cryptography+msgpack (pip install -e spif-py); set SPIF_PYTHON"))
 }
 
 /// Ask Python to write a document whose ALTS chunk carries the

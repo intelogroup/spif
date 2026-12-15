@@ -31,6 +31,8 @@ cargo build --release
 cargo test
 ```
 
+Some Rust tests build their fixtures with the Python package: install it first (`pip install -e spif-py`) or point `SPIF_PYTHON` at an interpreter that has `cbor2`, `cryptography` and `msgpack`.
+
 ## Making a change
 
 1. Fork and branch off `main`.
