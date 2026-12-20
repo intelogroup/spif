@@ -484,13 +484,16 @@ class TestStreamingEdgeCases:
 
         # First stream: send 50 tokens then drop
         w1 = SPIFStreamWriter()
-        w1.open()
+        leg = [w1.open()]
         for tok in tokens[:50]:
-            w1.partial_text(tok, node_id="n0")
+            leg.append(w1.partial_text(tok, node_id="n0"))
+        prefix = b"".join(leg)
         resume_token = w1.resume_token()
 
-        # Resumed stream: replay all 100 tokens, writer skips 0-49
-        w2 = SPIFStreamWriter(resume_from=resume_token)
+        # Resumed stream: replay all 100 tokens, writer skips 0-49.
+        # The producer presents the prefix bytes (§10.5 step 3).
+        w2 = SPIFStreamWriter(resume_from=resume_token,
+                              resume_prefix_bytes=prefix)
         parts = [w2.open()]
         for tok in tokens:
             chunk = w2.partial_text(tok, node_id="n0")
@@ -499,8 +502,10 @@ class TestStreamingEdgeCases:
         parts.append(w2.commit(doc))
         resumed_data = b"".join(parts)
 
-        # Token binding (2026-11-14): the reader holds the stored token.
-        events = list(iter_events(resumed_data, resume_token=resume_token))
+        # Binding (2026-11-14; prefix bytes 2026-12-19): the reader
+        # holds the stored token AND the prefix bytes it covers.
+        events = list(iter_events(resumed_data, resume_token=resume_token,
+                                  resume_prefix_bytes=prefix))
         verified = next(e for e in events if e.type == "verified")
         resumed_evts = [e for e in events if e.type == "resumed"]
         partials = [e for e in events if e.type == "partial_text"]

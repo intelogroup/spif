@@ -402,13 +402,16 @@ class TestConcurrentStreamResume:
 
                 # Phase 1: stream 15 tokens, then drop
                 w1 = SPIFStreamWriter()
-                w1.open()
+                leg = [w1.open()]
                 for tok in tokens[:15]:
-                    w1.partial_text(tok)
+                    leg.append(w1.partial_text(tok))
+                prefix = b"".join(leg)
                 token = w1.resume_token()
 
-                # Phase 2: resume from token 15
-                w2 = SPIFStreamWriter(resume_from=token)
+                # Phase 2: resume from token 15 — the producer presents
+                # the prefix bytes the token was taken over (§10.5).
+                w2 = SPIFStreamWriter(resume_from=token,
+                                      resume_prefix_bytes=prefix)
                 parts = [w2.open()]
                 for tok in tokens:  # replay all — writer fast-forwards
                     chunk = w2.partial_text(tok)
@@ -417,13 +420,13 @@ class TestConcurrentStreamResume:
                 parts.append(w2.commit(doc))
                 data = b"".join(parts)
 
-                # New contract (SPIF-STREAM-RESUME-CROSSSTREAM-001):
-                # a resumed stream's CHECKSUM is chained to the token's
-                # body_hash — decode with the token's hash as the chain
-                # prefix (a plain decode fails closed by design).
-                _, body_hash = _parse_resume_token(token)
+                # Contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, §10.5
+                # step 5): a resumed stream's CHECKSUM is chained to
+                # the prefix BYTES — decode with the bytes themselves
+                # as the chain input (a plain decode fails closed by
+                # design, and the token's hash alone is not enough).
                 restored = SPIFReader(
-                    checksum_prefix_hash=body_hash).decode(data)
+                    checksum_prefix_bytes=prefix).decode(data)
                 with lock:
                     results.append(restored.payload[0].id)
             except Exception as exc:

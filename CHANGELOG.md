@@ -5,13 +5,15 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 ## [Unreleased]
 
 ### Added
-- Rust stream-resume (SPEC §10.3–10.5), ported from Python with the same rules: `SPIFStreamWriter::with_resume` / `resume_token`, `SPIFStreamReader::with_resume_token` / `allow_unbound_resume`, `StreamEvent::Resumed`, `make_resume_token` / `parse_resume_token` / `verify_resume_token`. Strict STREAM_RESUME field contract, once-only and before-any-partial placement, token binding, seq floor, suffix reconciliation, and the chained CHECKSUM (`SHA-256(prefix_hash ‖ body)`). `tests/stream_resume.rs` covers Rust round-trips and Python↔Rust parity in both directions.
+- Rust stream-resume (SPEC §10.3–10.5), ported from Python with the same rules: `SPIFStreamWriter::with_resume` / `resume_token`, `SPIFStreamReader::with_resume_token` / `allow_unbound_resume`, `StreamEvent::Resumed`, `make_resume_token` / `parse_resume_token` / `verify_resume_token`. Strict STREAM_RESUME field contract, once-only and before-any-partial placement, token binding, seq floor, suffix reconciliation, and the chained CHECKSUM (the §10.5 step-5 framed chain over the prefix bytes). `tests/stream_resume.rs` covers Rust round-trips and Python↔Rust parity in both directions.
 - Sidecar `--strict-header` / `SPIF_SIDECAR_STRICT_HEADER=1`: fail closed (403 + BLOCK FPR) when the upstream `x-spif` header is not valid base64.
 - `spif-rust/tests/sidecar_limits.rs`: black-box tests for the upstream timeout, the request body cap and strict-header mode.
-- Rust: `SPIFReader::with_checksum_prefix_hash` verifies the resume-chained CHECKSUM of a resumed stream (SPIF-STREAM-RESUME-CROSSSTREAM-001 parity with the Python `SPIFReader(checksum_prefix_hash=...)`). A plain reader still fails closed on a resumed stream.
+- Rust: `SPIFReader::with_checksum_prefix_bytes` verifies the resume-chained CHECKSUM of a resumed stream (parity with the Python `SPIFReader(checksum_prefix_bytes=...)`). A plain reader still fails closed on a resumed stream.
+- Conformance kit cases 57–61 (SPEC §10.5 stream resume): genuine resume verifies on both implementations; cross-stream transplant, token-only reader, wrong-prefix and truncated-prefix readers all fail closed, with the Rust axis evaluated through `trust_conformance verify-stream`.
 
 ### Security
 - Python and Rust readers reject compound (array, map, tag) CBOR map keys in every chunk, restoring the hardening lost when cbor2 6.x dropped `strict_hashable_types`.
+- **SPIF-STREAM-RESUME-CROSSSTREAM-001 fixed (SPEC §10.5 amended):** the resumed-stream CHECKSUM now chains over the original stream's prefix BYTES under a domain-separated, length-framed construction (`SHA-256("SPIF-RESUME-CHAIN-1" ‖ u64be(len(prefix)) ‖ prefix ‖ u64be(len(body)) ‖ body)`) instead of the token's `body_hash`. Producing or verifying a resumed stream requires the prefix bytes in both implementations (`resume_prefix_bytes` is mandatory for writers; readers must hold token + bytes); a resume token alone is an identifier, not a capability. Streams resumed under the superseded `body_hash` construction fail closed — no legacy verification gate. The legacy `allow_unbound_resume` opt-in is parse-level only and can no longer reach a verified verdict.
 
 ### Changed
 - **Wire change (Rust only):** the Rust-only PARTIAL_STEP chunk moved from `0x12` to `0x13`. `0x12` is STREAM_RESUME in the spec, so a resumed Python stream would have been misparsed by the Rust reader. `0x13` is reserved in SPEC §3, so older readers skip it.

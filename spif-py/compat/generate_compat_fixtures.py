@@ -134,20 +134,22 @@ def _stream_doc(doc: SPIFDocument, tokens: list[str]) -> bytes:
     return b"".join(parts)
 
 
-def _resumed_stream_doc(doc: SPIFDocument, tokens: list[str]) -> tuple[bytes, int, str]:
+def _resumed_stream_doc(doc: SPIFDocument, tokens: list[str]) -> tuple[bytes, int, str, bytes]:
     first = SPIFStreamWriter()
-    first.open(doc.provenance)
-    first.partial_text(tokens[0], node_id=doc.payload[0].id)
+    leg = [first.open(doc.provenance)]
+    leg.append(first.partial_text(tokens[0], node_id=doc.payload[0].id))
+    prefix = b"".join(leg)
     resume_token = first.resume_token()
 
-    resumed = SPIFStreamWriter(resume_from=resume_token)
+    resumed = SPIFStreamWriter(resume_from=resume_token,
+                               resume_prefix_bytes=prefix)
     parts = [resumed.open(doc.provenance)]
     for token in tokens:
         maybe_chunk = resumed.partial_text(token, node_id=doc.payload[0].id)
         if maybe_chunk:
             parts.append(maybe_chunk)
     parts.append(resumed.commit(doc))
-    return b"".join(parts), 1, resume_token
+    return b"".join(parts), 1, resume_token, prefix
 
 
 def _manifest_entry(name: str, filename: str, data: bytes, doc: SPIFDocument | None, **features: object) -> dict[str, object]:
@@ -291,7 +293,7 @@ def generate_fixtures(output_dir: str | Path | None = None) -> dict[str, object]
         {"signed": False, "signatures": 0, "compressed": False, "streaming": True, "partial_tokens": len(stream_tokens)},
     ))
 
-    resumed_bytes, resume_seq, resume_token = _resumed_stream_doc(stream_doc, stream_tokens)
+    resumed_bytes, resume_seq, resume_token, resume_prefix = _resumed_stream_doc(stream_doc, stream_tokens)
     fixtures.append((
         "resumed_streaming",
         resumed_bytes,
@@ -304,6 +306,7 @@ def generate_fixtures(output_dir: str | Path | None = None) -> dict[str, object]
             "resumed": True,
             "resume_seq": resume_seq,
             "resume_token": resume_token,
+            "resume_prefix_hex": resume_prefix.hex(),
         },
     ))
 

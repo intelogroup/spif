@@ -33,7 +33,7 @@
 //! ```
 
 use crate::incremental_dag::IncrementalDagChecker;
-use crate::reader::SPIFReader;
+use crate::reader::{resume_chain_checksum, SPIFReader};
 use crate::types::*;
 use crate::writer::SPIFWriter;
 use anyhow::{anyhow, Result};
@@ -148,6 +148,10 @@ pub struct SPIFStreamWriter {
     committed: bool,
     /// Set by `with_resume`: (confirmed seq, confirmed body hash).
     resume: Option<(u32, [u8; 32])>,
+    /// Set by `with_resume`: the original stream's prefix bytes, whose
+    /// SHA-256 the token's body hash was verified against at
+    /// construction. The commit checksum chains over these bytes.
+    resume_prefix_bytes: Option<Vec<u8>>,
 }
 
 impl Default for SPIFStreamWriter {
@@ -158,6 +162,7 @@ impl Default for SPIFStreamWriter {
             opened: false,
             committed: false,
             resume: None,
+            resume_prefix_bytes: None,
         }
     }
 }
@@ -167,25 +172,27 @@ impl SPIFStreamWriter {
         Self::default()
     }
 
-    /// Resume a dropped stream from the consumer's `token`. `open()` then
-    /// emits a STREAM_RESUME chunk, `partial_text()` skips seqs below the
-    /// confirmed seq, and the CHECKSUM is chained to the token's body hash
-    /// (`SHA-256(body_hash ‖ body)`), so only a token-holding reader verifies
-    /// it. When the producer still holds the original prefix bytes, pass
-    /// them as `prefix_bytes`: construction fails unless their SHA-256
-    /// equals the token's hash.
-    pub fn with_resume(token: &str, prefix_bytes: Option<&[u8]>) -> Result<Self> {
+    /// Resume a dropped stream from the consumer's `token` and the
+    /// original stream's `prefix_bytes`. `open()` then emits a
+    /// STREAM_RESUME chunk, `partial_text()` skips seqs below the
+    /// confirmed seq, and the CHECKSUM is chained to the prefix BYTES
+    /// under the §10.5 step-5 framed construction
+    /// (`resume_chain_checksum`), so only a reader holding those bytes
+    /// verifies it. The prefix bytes are REQUIRED (SPEC §10.5 step 3):
+    /// a resume token is an identifier, not a capability, and there is
+    /// no token-only resume. Construction fails unless the SHA-256 of
+    /// `prefix_bytes` equals the token's hash.
+    pub fn with_resume(token: &str, prefix_bytes: &[u8]) -> Result<Self> {
         let (seq, hash) = parse_resume_token(token)?;
-        if let Some(prefix) = prefix_bytes {
-            if !ct_eq(&Sha256::digest(prefix), &hash) {
-                return Err(anyhow!(
-                    "resume_prefix_bytes do not hash to the resume token's body_hash — \
-                     refusing to resume from an unverified prefix"
-                ));
-            }
+        if !ct_eq(&Sha256::digest(prefix_bytes), &hash) {
+            return Err(anyhow!(
+                "resume_prefix_bytes do not hash to the resume token's body_hash — \
+                 refusing to resume from an unverified prefix"
+            ));
         }
         Ok(Self {
             resume: Some((seq, hash)),
+            resume_prefix_bytes: Some(prefix_bytes.to_vec()),
             ..Self::default()
         })
     }
@@ -300,15 +307,12 @@ impl SPIFStreamWriter {
 
         self.body.extend_from_slice(&tail_bytes);
 
-        // Compute checksum over our accumulated body
-        let checksum = match self.resume {
-            Some((_, hash)) => {
-                let mut h = Sha256::new();
-                h.update(hash);
-                h.update(&self.body);
-                h.finalize()
-            }
-            None => Sha256::digest(&self.body),
+        // Compute checksum over our accumulated body. On a resumed
+        // stream the checksum is chained to the original stream's
+        // prefix BYTES under the §10.5 step-5 framed construction.
+        let checksum = match &self.resume_prefix_bytes {
+            Some(prefix) => resume_chain_checksum(prefix, &self.body),
+            None => Sha256::digest(&self.body).into(),
         };
         let mut checksum_chunk = Vec::new();
         checksum_chunk.push(CHUNK_CHECKSUM);
@@ -418,6 +422,12 @@ pub struct SPIFStreamReader {
     /// The consumer's stored resume token, if any: a STREAM_RESUME chunk is
     /// honoured only when its (seq, body_hash) matches this exactly.
     expected_resume: Option<(u32, [u8; 32])>,
+    /// The prefix bytes the consumer's token covers, if held: the
+    /// resumed stream's chained CHECKSUM is computed from these bytes.
+    /// A reader holding a token but no prefix bytes fails the stream
+    /// at the STREAM_RESUME chunk — a token alone verifies nothing
+    /// (SPEC §10.5 step 6).
+    resume_prefix_bytes: Option<Vec<u8>>,
     allow_unbound_resume: bool,
     resumed: bool,
     resume_body_hash: Option<[u8; 32]>,
@@ -444,6 +454,7 @@ impl Default for SPIFStreamReader {
             last_seq: HashMap::new(),
             partial_text: HashMap::new(),
             expected_resume: None,
+            resume_prefix_bytes: None,
             allow_unbound_resume: false,
             resumed: false,
             resume_body_hash: None,
@@ -454,9 +465,11 @@ impl Default for SPIFStreamReader {
 }
 
 impl SPIFStreamReader {
-    /// Reader bound to the consumer's stored resume `token`: a STREAM_RESUME
-    /// chunk must match it exactly, and the resumed stream's chained CHECKSUM
-    /// is verified against the token's own body hash.
+    /// Reader bound to the consumer's stored resume `token` only: a
+    /// STREAM_RESUME chunk must match it exactly, but without the
+    /// prefix bytes the resumed stream can never verify — the reader
+    /// fails it at the STREAM_RESUME chunk (SPEC §10.5 step 6). Prefer
+    /// `with_resume` whenever the consumer retained the bytes.
     pub fn with_resume_token(token: &str) -> Result<Self> {
         Ok(Self {
             expected_resume: Some(parse_resume_token(token)?),
@@ -464,8 +477,31 @@ impl SPIFStreamReader {
         })
     }
 
-    /// Legacy opt-in: honour a STREAM_RESUME chunk without a stored token,
-    /// trusting the chunk's own claim. Off by default.
+    /// Reader bound to the consumer's stored resume `token` AND the
+    /// `prefix_bytes` it covers: a STREAM_RESUME chunk must match the
+    /// token exactly, and the resumed stream's chained CHECKSUM is
+    /// verified against these bytes. Construction fails unless the
+    /// SHA-256 of `prefix_bytes` equals the token's body hash.
+    pub fn with_resume(token: &str, prefix_bytes: &[u8]) -> Result<Self> {
+        let parsed = parse_resume_token(token)?;
+        if !ct_eq(&Sha256::digest(prefix_bytes), &parsed.1) {
+            return Err(anyhow!(
+                "resume_prefix_bytes do not hash to the resume token's body_hash — \
+                 refusing to bind to an unverified prefix"
+            ));
+        }
+        Ok(Self {
+            expected_resume: Some(parsed),
+            resume_prefix_bytes: Some(prefix_bytes.to_vec()),
+            ..Self::default()
+        })
+    }
+
+    /// Legacy opt-in: parse a STREAM_RESUME chunk without a stored
+    /// token, trusting the chunk's own claim for placement/seq
+    /// discipline. Off by default. Parse-level only: without prefix
+    /// bytes a resumed stream can never reach `Verified` — the
+    /// CHECKSUM step fails closed.
     pub fn allow_unbound_resume(mut self, allow: bool) -> Self {
         self.allow_unbound_resume = allow;
         self
@@ -759,12 +795,25 @@ impl SPIFStreamReader {
                             .into(),
                     );
                 }
+                // Prefix-bytes binding (SPEC §10.5 step 6): holding
+                // the token is not enough — the chained checksum is
+                // computed from the prefix BYTES, so a token-only
+                // reader fails here, at the chunk.
+                if self.resume_prefix_bytes.is_none() {
+                    return fail(
+                        self,
+                        "STREAM_RESUME cannot be honoured: this reader holds the resume \
+                         token but not the prefix bytes it identifies — a resume token \
+                         alone does not verify a resumed stream (SPEC §10.5 step 6)"
+                            .into(),
+                    );
+                }
             }
             None if !self.allow_unbound_resume => {
                 return fail(
                     self,
                     "STREAM_RESUME received but this reader holds no resume token \
-                     (use with_resume_token(..) or allow_unbound_resume(true))"
+                     (use with_resume(..) or allow_unbound_resume(true))"
                         .into(),
                 );
             }
@@ -868,19 +917,28 @@ impl SPIFStreamReader {
             CHUNK_CHECKSUM => {
                 // Stream complete — decode full accumulated buffer
                 let full = &self.buf[..payload_end];
-                // A resumed stream's CHECKSUM is chained to the prefix hash:
-                // verify against THIS reader's own token, never the chunk's
-                // claim (unless the legacy unbound opt-in is the only source).
-                let prefix_hash = if self.resumed {
-                    self.expected_resume
-                        .map(|(_, h)| h)
-                        .or(self.resume_body_hash)
-                } else {
-                    None
-                };
+                // A resumed stream's CHECKSUM is chained to the prefix
+                // BYTES (SPEC §10.5 step 5): verify against the bytes
+                // THIS reader holds — never a hash the chunk or token
+                // merely claims. Without held prefix bytes a resumed
+                // stream cannot verify at all (the legacy unbound
+                // opt-in included): fail closed before decoding.
+                if self.resumed && self.resume_prefix_bytes.is_none() {
+                    events.push(StreamEvent::Error(
+                        "resumed stream cannot be verified: this reader does not hold \
+                         the prefix bytes the resume token identifies (SPEC §10.5 step 6)"
+                            .into(),
+                    ));
+                    self.state = ReaderState::Done;
+                    return;
+                }
                 let reader = SPIFReader {
                     require_signature: self.require_signature,
-                    checksum_prefix_hash: prefix_hash,
+                    checksum_prefix_bytes: if self.resumed {
+                        self.resume_prefix_bytes.clone()
+                    } else {
+                        None
+                    },
                 };
                 match reader.read(full) {
                     Ok(doc) => {

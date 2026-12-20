@@ -1116,7 +1116,7 @@ When `FLAG_ZSTD` is set (and `FLAG_COMPRESSED` is not), the same set of chunk pa
 
 ## 10. Streaming Protocol (SSPIF)
 
-When `FLAG_STREAMING` is set (`flags & 0b10000000`), the document was emitted token-by-token. A non-resumed streaming document is a **valid SPIF document** — any v0.2 reader can parse it by skipping unknown chunks (`0x10`, `0x12`) and processing PAYLOAD + CHECKSUM normally. A **resumed** stream is the deliberate exception: its CHECKSUM is chained to the resume token's `body_hash` (§10.5), so a standalone reader MUST fail it with a checksum mismatch; it verifies only for a stream reader holding the consumer's resume token.
+When `FLAG_STREAMING` is set (`flags & 0b10000000`), the document was emitted token-by-token. A non-resumed streaming document is a **valid SPIF document** — any v0.2 reader can parse it by skipping unknown chunks (`0x10`, `0x12`) and processing PAYLOAD + CHECKSUM normally. A **resumed** stream is the deliberate exception: its CHECKSUM is chained to the original stream's confirmed prefix bytes (§10.5), so a standalone reader MUST fail it with a checksum mismatch; it verifies only for a stream reader holding both the consumer's resume token and the prefix bytes themselves.
 
 ### 10.1 Stream Wire Format
 
@@ -1170,13 +1170,14 @@ Example: after confirming `seq=3` tokens from a stream, the consumer computes a 
 
 ### 10.5 Resume Protocol
 
-1. Consumer calls `writer.resume_token()` after each received token and stores the result.
+1. Consumer calls `writer.resume_token()` after each received token and stores the result. The consumer also retains the **prefix bytes** — every stream byte the token's hash covers. A resume token is an **identifier** for a position in a stream, not a capability: possession of the token alone authorizes nothing and verifies nothing.
 2. On reconnect, consumer sends the stored token to the producer out of band.
-3. Producer creates `SPIFStreamWriter(resume_from=token)` and calls `open()`, which emits a STREAM_RESUME chunk.
+3. Producer creates `SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)` and calls `open()`, which emits a STREAM_RESUME chunk. The prefix bytes are REQUIRED: a writer MUST refuse to produce a resumed stream from a token alone, and MUST refuse unless SHA-256 of the supplied prefix bytes equals the token's `body_hash`.
 4. Producer replays all tokens from index 0. `partial_text()` silently drops tokens whose seq is below the confirmed resume seq.
-5. The resumed stream's CHECKSUM is **chained**: `SHA-256(body_hash ‖ resumed bytes)`, where `body_hash` is the resume token's hash of the original stream's confirmed prefix and `resumed bytes` are all bytes the resumed stream emits before the CHECKSUM chunk. The checksum therefore commits to the original prefix as well as to the continuation.
-6. A stream reader holding the consumer's token verifies the chained checksum using its **own** token's `body_hash` — never the STREAM_RESUME chunk's claim alone (the claim must still match the token exactly). A stream chained to a different prefix fails verification.
-7. The resulting byte stream is **not** a standalone-readable SPIF document: a reader without the token MUST fail it with a checksum mismatch (fail closed). This is deliberate — the binding in step 5 is exactly what a token-less reader cannot check.
+5. The resumed stream's CHECKSUM is **chained to the prefix bytes**: `SHA-256("SPIF-RESUME-CHAIN-1" ‖ u64be(len(prefix)) ‖ prefix ‖ u64be(len(body)) ‖ body)`, where `prefix` is the original stream's confirmed prefix bytes — exactly the bytes the token's `body_hash` hashes — and `body` is every byte the resumed stream emits before the CHECKSUM chunk. The domain tag and the two length prefixes make the (prefix, body) split unambiguous: no different split of the same bytes produces the same hash input, and the chain digest is not the plain checksum of any byte string.
+6. A stream reader verifies the chain only when it holds **both** the consumer's token and the prefix bytes: the STREAM_RESUME chunk MUST match the token exactly, SHA-256 of the held prefix bytes MUST equal the chunk's `body_hash`, and the CHECKSUM MUST equal the step-5 chain computed from the held bytes — never from a hash the stream or the token merely claims. A reader holding a token but no prefix bytes MUST fail the stream; a resumed stream MUST NOT be verified from a token alone.
+7. The resulting byte stream is **not** a standalone-readable SPIF document: a reader without the prefix bytes MUST fail it with a checksum mismatch (fail closed). This is deliberate — the binding in step 5 is exactly what a byte-less reader cannot check.
+8. The chained construction specified by earlier editions of this section, `SHA-256(body_hash ‖ resumed bytes)`, is superseded by step 5 and MUST NOT be accepted. It chained from a hash that travels inside the token in plain form, so any holder of a copied token could chain an unrelated stream to that token (SPIF-STREAM-RESUME-CROSSSTREAM-001). Resumed streams are ephemeral, in-session artifacts with no stored corpus to migrate; there is no legacy gate for the superseded construction.
 
 ### 10.6 Stream Reader Events
 
@@ -1358,6 +1359,14 @@ until a future renumber is declared):
   certificates, chain verification) lives as a draft amendment in
   `docs/PROVENANCE-PROFILE.md`, implemented by both reference
   implementations; it is not yet folded into this document
+- §10.5: the resume checksum chain is rebound from the token's
+  `body_hash` to the confirmed prefix bytes themselves
+  (`"SPIF-RESUME-CHAIN-1"` framed construction, §10.5 step 5);
+  producing or verifying a resumed stream now requires the prefix
+  bytes, a resume token is an identifier rather than a capability,
+  and the superseded `SHA-256(body_hash ‖ resumed bytes)` construction
+  fails closed with no legacy gate
+  (SPIF-STREAM-RESUME-CROSSSTREAM-001); conformance kit cases 57–61
 - No wire-format version bump in any of the above; the specification
   version line is unchanged
 

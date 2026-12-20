@@ -1387,6 +1387,95 @@
         ]
       },
       "rust_agreement": "evaluated"
+    },
+    {
+      "id": "57",
+      "name": "stream_resume_genuine",
+      "description": "Genuine resumed stream (\u00a710.5): the reader holds the consumer's token and the confirmed prefix bytes; the framed prefix-bytes chain verifies and the payload is the original stream's document.",
+      "adapter": "stream_resume",
+      "artifact": "artifacts/57_resumed_genuine.spif",
+      "inputs": {
+        "token_file": "aux/stream_tokens.json",
+        "token": "token_a",
+        "prefix_file": "aux/stream_a_prefix.bin"
+      },
+      "expected": {
+        "resumed": true,
+        "verified": true,
+        "payload_value": "The sky is blue."
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "58",
+      "name": "stream_resume_cross_stream_transplant",
+      "description": "Stream B's continuation presented under stream A's STREAM_RESUME claim, checksummed under the superseded SHA-256(body_hash || body) construction from A's token hash (SPIF-STREAM-RESUME-CROSSSTREAM-001). The reader holds A's token and prefix bytes: the claim matches, the prefix-bytes chain does not. Not verified.",
+      "adapter": "stream_resume",
+      "artifact": "artifacts/58_resumed_transplant.spif",
+      "inputs": {
+        "token_file": "aux/stream_tokens.json",
+        "token": "token_a",
+        "prefix_file": "aux/stream_a_prefix.bin"
+      },
+      "expected": {
+        "resumed": true,
+        "verified": false,
+        "payload_value": null
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "59",
+      "name": "stream_resume_token_only_reader",
+      "description": "The genuine resumed stream of case 57 presented to a reader holding ONLY the resume token, without the prefix bytes. A token is an identifier, not a capability: the stream is refused at the STREAM_RESUME chunk.",
+      "adapter": "stream_resume",
+      "artifact": "artifacts/57_resumed_genuine.spif",
+      "inputs": {
+        "token_file": "aux/stream_tokens.json",
+        "token": "token_a"
+      },
+      "expected": {
+        "resumed": false,
+        "verified": false,
+        "payload_value": null
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "60",
+      "name": "stream_resume_wrong_prefix",
+      "description": "The genuine resumed stream of case 57 presented to a reader holding A's token but stream B's prefix bytes. The bytes do not hash to the token's body_hash: refused.",
+      "adapter": "stream_resume",
+      "artifact": "artifacts/57_resumed_genuine.spif",
+      "inputs": {
+        "token_file": "aux/stream_tokens.json",
+        "token": "token_a",
+        "prefix_file": "aux/stream_b_prefix.bin"
+      },
+      "expected": {
+        "resumed": false,
+        "verified": false,
+        "payload_value": null
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "61",
+      "name": "stream_resume_truncated_prefix",
+      "description": "The genuine resumed stream of case 57 presented to a reader holding A's token but a truncated copy of A's prefix bytes. The bytes do not hash to the token's body_hash: refused.",
+      "adapter": "stream_resume",
+      "artifact": "artifacts/57_resumed_genuine.spif",
+      "inputs": {
+        "token_file": "aux/stream_tokens.json",
+        "token": "token_a",
+        "prefix_file": "aux/stream_a_prefix_truncated.bin"
+      },
+      "expected": {
+        "resumed": false,
+        "verified": false,
+        "payload_value": null
+      },
+      "rust_agreement": "evaluated"
     }
   ]
 }

@@ -459,13 +459,24 @@ class TestStreamResume:
         # Connection dropped — return what the consumer confirmed
         return resume_token, doc, tokens
 
+    def _genuine_leg(self, n_partials: int):
+        """A genuine first leg of n_partials partials.
+        Returns (prefix_bytes, token) with the token's seq == n_partials.
+        Prefix-bytes update (§10.5): a resumed writer can only be
+        constructed from a real leg's bytes + token."""
+        w1 = SPIFStreamWriter()
+        leg = [w1.open()]
+        for i in range(n_partials):
+            leg.append(w1.partial_text(f"tok{i}"))
+        return b"".join(leg), w1.resume_token()
+
     def test_resume_emits_stream_resume_chunk(self):
         """Writer created with resume_from must include STREAM_RESUME chunk."""
         from spif.format import CHUNK_STREAM_RESUME, MAGIC
         import struct
 
-        token = _make_resume_token(3, b"\x42" * 32)
-        writer = SPIFStreamWriter(resume_from=token)
+        prefix, token = self._genuine_leg(3)
+        writer = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
         header_bytes = writer.open()
 
         # Scan for CHUNK_STREAM_RESUME in the emitted bytes
@@ -482,8 +493,8 @@ class TestStreamResume:
 
     def test_resume_chunk_sets_seq_in_writer(self):
         """Writer initialized with resume_from picks up seq from resume point."""
-        token = _make_resume_token(5, b"\x00" * 32)
-        writer = SPIFStreamWriter(resume_from=token)
+        prefix, token = self._genuine_leg(5)
+        writer = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
         writer.open()
         # Tokens 0..4 are already confirmed — partial_text calls with lower seqs return empty
         assert writer.partial_text("pre0") == b""
@@ -496,10 +507,12 @@ class TestStreamResume:
         assert len(chunk) > 0
 
     def test_resumed_stream_is_not_standalone_readable(self):
-        """New contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, Jim's call
-        2026-12-13): a resumed stream's CHECKSUM is chained to the
-        resume token's body_hash, so a plain SPIFReader fails closed on
-        it; only a reader holding the consumer's token verifies it.
+        """Contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, Jim's call
+        2026-12-13, construction amended 2026-12-19): a resumed
+        stream's CHECKSUM is chained to the original stream's prefix
+        BYTES (§10.5 step 5), so a plain SPIFReader fails closed on
+        it; only a reader holding the consumer's token AND those
+        bytes verifies it.
 
         Replaces test_resumed_stream_is_valid_spif, which asserted the
         dropped standalone-readability contract.  Fixture note: partials
@@ -512,13 +525,15 @@ class TestStreamResume:
 
         # First stream: 2 tokens, then drop
         writer1 = SPIFStreamWriter()
-        writer1.open()
-        writer1.partial_text(tokens[0], node_id="n1")
-        writer1.partial_text(tokens[1], node_id="n1")
+        leg = [writer1.open()]
+        leg.append(writer1.partial_text(tokens[0], node_id="n1"))
+        leg.append(writer1.partial_text(tokens[1], node_id="n1"))
+        prefix = b"".join(leg)
         resume_token = writer1.resume_token()
 
         # Second stream: resume from seq=2, replay all tokens (writer skips 0,1)
-        writer2 = SPIFStreamWriter(resume_from=resume_token)
+        writer2 = SPIFStreamWriter(resume_from=resume_token,
+                                   resume_prefix_bytes=prefix)
         parts = [writer2.open()]
         for tok in tokens:
             chunk = writer2.partial_text(tok, node_id="n1")
@@ -531,45 +546,48 @@ class TestStreamResume:
         with pytest.raises(SPIFChecksumError):
             SPIFReader().decode(resumed_bytes)
 
-        # The token-holding stream reader verifies the chained checksum.
-        events = list(iter_events(resumed_bytes, resume_token=resume_token))
+        # The stream reader holding the token AND the prefix bytes
+        # verifies the chained checksum.
+        events = list(iter_events(resumed_bytes, resume_token=resume_token,
+                                  resume_prefix_bytes=prefix))
         verified = [e for e in events if e.type == "verified"]
         assert len(verified) == 1
         assert verified[0].document.payload[0].id == "n1"
         assert verified[0].document.payload[0].value == "The sky is blue."
 
-        # A document reader given the token's body_hash explicitly (the
+        # A document reader given the prefix bytes explicitly (the
         # streaming commit path's construction) also verifies it.
-        from spif.streaming import _parse_resume_token
-        _, body_hash = _parse_resume_token(resume_token)
-        restored = SPIFReader(checksum_prefix_hash=body_hash).decode(resumed_bytes)
+        restored = SPIFReader(checksum_prefix_bytes=prefix).decode(resumed_bytes)
         assert restored.payload[0].id == "n1"
 
     def test_stream_reader_fires_resumed_event(self):
         """SPIFStreamReader must emit 'resumed' event when STREAM_RESUME chunk is seen."""
-        token = _make_resume_token(3, b"\x01" * 32)
-        writer = SPIFStreamWriter(resume_from=token)
+        prefix, token = self._genuine_leg(3)
+        writer = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
         doc = _minimal_doc()
         parts = [writer.open()]
         parts.append(writer.commit(doc))
         data = b"".join(parts)
 
-        # Token binding (2026-11-14): the reader must hold the consumer's
-        # stored token — here, the same token the writer resumed from.
-        events = list(iter_events(data, resume_token=token))
+        # Binding (2026-11-14, prefix bytes added 2026-12-19): the
+        # reader must hold the consumer's stored token AND the prefix
+        # bytes it covers — here, the same pair the writer resumed from.
+        events = list(iter_events(data, resume_token=token,
+                                  resume_prefix_bytes=prefix))
         resumed_events = [e for e in events if e.type == "resumed"]
         assert len(resumed_events) == 1
         assert resumed_events[0].seq == 3
 
     def test_resumed_event_contains_token(self):
         """The 'resumed' event must carry a valid resume_token string."""
-        token = _make_resume_token(7, b"\xde" * 32)
-        writer = SPIFStreamWriter(resume_from=token)
+        prefix, token = self._genuine_leg(7)
+        writer = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
         parts = [writer.open(), writer.commit(_minimal_doc())]
         data = b"".join(parts)
 
-        # Token binding (2026-11-14): see test_stream_reader_fires_resumed_event.
-        events = list(iter_events(data, resume_token=token))
+        # Binding: see test_stream_reader_fires_resumed_event.
+        events = list(iter_events(data, resume_token=token,
+                                  resume_prefix_bytes=prefix))
         resumed = next(e for e in events if e.type == "resumed")
         assert resumed.resume_token != ""
         seq, _ = _parse_resume_token(resumed.resume_token)
@@ -614,7 +632,9 @@ class TestCrossStreamResumeBinding:
     in the plain form over the transplanted bytes (the strongest
     claim transplant the pre-chain reader accepted) — which the
     chained checksum rejects because the reader verifies the chain
-    against its OWN token's body_hash, never the chunk's claim.
+    against its OWN held prefix bytes, never the chunk's claim.
+    Prefix-bytes update (2026-12-19): producers and readers hold the
+    prefix bytes alongside each token, per amended SPEC §10.5.
     """
 
     A_TOK = ["The sky ", "is blue."]
@@ -631,8 +651,9 @@ class TestCrossStreamResumeBinding:
             alternatives=[], delta=None, signature=None, signatures=[])
 
     @staticmethod
-    def _stream(tokens, value, resume_from=None):
-        w = SPIFStreamWriter(resume_from=resume_from)
+    def _stream(tokens, value, resume_from=None, resume_prefix_bytes=None):
+        w = SPIFStreamWriter(resume_from=resume_from,
+                             resume_prefix_bytes=resume_prefix_bytes)
         parts = [w.open()]
         for t in tokens:
             c = w.partial_text(t, node_id="n1")
@@ -651,10 +672,10 @@ class TestCrossStreamResumeBinding:
 
     @staticmethod
     def _token(tokens):
+        """(token, prefix_bytes) from a genuine first leg over tokens[0]."""
         w = SPIFStreamWriter()
-        w.open()
-        w.partial_text(tokens[0], node_id="n1")
-        return w.resume_token()
+        leg = [w.open(), w.partial_text(tokens[0], node_id="n1")]
+        return w.resume_token(), b"".join(leg)
 
     def test_control_stream_a_verifies(self):
         evs = self._feed(self._stream(self.A_TOK, self.A_VAL))
@@ -669,10 +690,11 @@ class TestCrossStreamResumeBinding:
         assert vers[0].document.payload[0].value == self.B_VAL
 
     def test_genuine_resume_of_a_verifies(self):
-        token_a = self._token(self.A_TOK)
+        token_a, prefix_a = self._token(self.A_TOK)
         evs = self._feed(self._stream(self.A_TOK, self.A_VAL,
-                                      resume_from=token_a),
-                         resume_token=token_a)
+                                      resume_from=token_a,
+                                      resume_prefix_bytes=prefix_a),
+                         resume_token=token_a, resume_prefix_bytes=prefix_a)
         vers = [e for e in evs if e.type == "verified"]
         assert len(vers) == 1
         assert vers[0].document.payload[0].value == self.A_VAL
@@ -685,10 +707,11 @@ class TestCrossStreamResumeBinding:
         from spif.streaming import _parse_resume_token
         from spif.writer import _chunk, _raw_chunk
 
-        token_a = self._token(self.A_TOK)
-        token_b = self._token(self.B_TOK)
+        token_a, prefix_a = self._token(self.A_TOK)
+        token_b, prefix_b = self._token(self.B_TOK)
         _, hash_a = _parse_resume_token(token_a)
-        data_b = self._stream(self.B_TOK, self.B_VAL, resume_from=token_b)
+        data_b = self._stream(self.B_TOK, self.B_VAL, resume_from=token_b,
+                              resume_prefix_bytes=prefix_b)
 
         # Transplant A's claim into B's STREAM_RESUME chunk, then
         # recompute the trailer CHECKSUM in the plain (pre-chain) form
@@ -715,7 +738,8 @@ class TestCrossStreamResumeBinding:
         forged = body + _raw_chunk(
             CHUNK_CHECKSUM, hashlib.sha256(body).digest())
 
-        evs = self._feed(forged, resume_token=token_a)
+        evs = self._feed(forged, resume_token=token_a,
+                         resume_prefix_bytes=prefix_a)
         assert any(e.type == "resumed" for e in evs)  # claim was accepted
         assert not any(e.type == "verified" for e in evs)
         assert any(e.type == "error" for e in evs)
