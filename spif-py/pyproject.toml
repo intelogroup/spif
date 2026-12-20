@@ -39,6 +39,11 @@ gemini = ["google-genai>=3"]
 mcp = ["anthropic>=2", "fastmcp>=4"]
 dev = ["pytest>=9", "pytest-cov>=7", "hypothesis>=6.173", "dilithium-py>=1.5"]  # dilithium-py: independent FIPS 204 cross-check for the PQ test path
 
+[project.urls]
+Homepage = "https://github.com/intelogroup/spif"
+Repository = "https://github.com/intelogroup/spif"
+Issues = "https://github.com/intelogroup/spif/issues"
+
 [project.scripts]
 spif = "spif.cli:app"
 
