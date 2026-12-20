@@ -44,6 +44,19 @@ the implementation:
   makes its link (and the chain) INVALID: an unattributable event
   cannot carry provenance weight. A REVOKED document reports REVOKED
   at link level.
+- Signer<->agent binding (§7.11.1, §7.11.6): an event's ``agent``
+  is the acting agent's signer id, so the event document's single
+  signature entry must BE that signer (under the §7.9.1 identity
+  rule). Issuance enforces this (:func:`sign_event` refuses a
+  mismatched key); verification enforces it too — an event whose
+  entry signer differs from its claimed ``agent`` is INVALID,
+  however sound its cryptography, because every identity
+  comparison in §7.11.6 reads the ``agent`` field and a payload
+  field is attacker-controlled until it is bound to the key that
+  actually signed. (The governance verifier binds actor<->signer
+  the same way.) Delegation check 3 therefore tests the receipt's
+  entry signer — "its signer is the certificate's delegate"
+  (§7.11.6) — not the receipt's ``agent`` field.
 - Certificate expiry is carried, not gated: §7.11.6 forbids gating
   any verdict in the section on a clock reading.
 - Scope and budget are attestations (§7.11.4, open question 3 as
@@ -799,6 +812,18 @@ class ChainReport:
     errors: list[str] = field(default_factory=list)
 
 
+def _entry_signer(doc: SPIFDocument | None) -> str | None:
+    """The signer id of a document's single signature entry, or None
+    when the document does not carry exactly one entry (unsigned, or
+    a multi-entry document — the profile's carriage is one event,
+    one signer; cf. the governance verifier's missing_signature
+    rule for its own event documents)."""
+    if doc is None or doc.signature is None or doc.signatures:
+        return None
+    signer = doc.signature.signer
+    return signer if isinstance(signer, str) and signer else None
+
+
 def _doc_assessment(
     data: bytes,
     doc: SPIFDocument | None,
@@ -949,8 +974,23 @@ def verify_chain(
             )
         )
 
+    # --- Signer<->agent binding (§7.11.1, §7.11.6) ----------------------
+    # Every identity comparison below reads payload fields (above
+    # all `agent`); a payload field is attacker-controlled until it
+    # is bound to the key that actually signed the document.
+    signer_bound: list[bool] = []
+    for i, event in enumerate(parsed):
+        entry_signer = _entry_signer(docs[i])
+        signer_bound.append(
+            event is not None
+            and entry_signer is not None
+            and _ids_match(event.agent, entry_signer, known_keys)
+        )
+
     def event_status(i: int) -> str:
         if parsed[i] is None:
+            return "INVALID"
+        if not signer_bound[i]:
             return "INVALID"
         return _link_status_from_doc(doc_status[i][0])
 
@@ -1028,12 +1068,16 @@ def verify_chain(
             status, root = authority[i]
             return status, root, []
         # Authority via an earlier delegation naming this agent as
-        # delegate: reuse that delegation's delegator root.
+        # delegate: reuse that delegation's delegator root. The
+        # deriving delegation must itself be signer-bound — authority
+        # recorded by an event whose signer is not its claimed agent
+        # certifies no one.
         for j, other in enumerate(parsed):
             if (
                 other is not None
                 and other.event_type == "delegation"
                 and j < i
+                and signer_bound[j]
                 and _ids_match(
                     str(other.fields.get("delegate", {}).get("signer", "")),
                     event.agent, known_keys,
@@ -1059,6 +1103,12 @@ def verify_chain(
         components.append(_link_status_from_doc(cert_trust))
         if cert_trust in ("INVALID", "UNSIGNED"):
             reasons.append("certificate document does not verify")
+        if not signer_bound[i]:
+            components.append("INVALID")
+            reasons.append(
+                "binding: certificate signer is not the delegation "
+                "event's agent"
+            )
         delegate_field = event.fields.get("delegate") or {}
         delegate_signer = delegate_field.get("signer", "")
         task_digest = event.fields.get("task_state_digest", "")
@@ -1113,6 +1163,12 @@ def verify_chain(
                 {"trust_status": r_trust, "signature_status": r_sig}
             )
             components.append(_link_status_from_doc(r_trust))
+            if not signer_bound[receipt_idx]:
+                components.append("INVALID")
+                reasons.append(
+                    "binding: receipt signer is not the receipt "
+                    "event's agent"
+                )
             if "check2" not in disabled:
                 if receipt.fields.get("task_state_digest") != task_digest:
                     components.append("INVALID")
@@ -1121,8 +1177,13 @@ def verify_chain(
                         "equal the certificate's"
                     )
             if "check3" not in disabled:
-                if not _ids_match(receipt.agent, str(delegate_signer),
-                                   known_keys):
+                # §7.11.6 check 3 as written: "its signer is the
+                # certificate's delegate" — the receipt document's
+                # signature-entry signer, not its `agent` field.
+                receipt_signer = _entry_signer(docs[receipt_idx])
+                if receipt_signer is None or not _ids_match(
+                    receipt_signer, str(delegate_signer), known_keys
+                ):
                     components.append("INVALID")
                     reasons.append(
                         "check 3: receipt signer is not the "
@@ -1250,8 +1311,9 @@ def verify_chain(
             auth_event = parsed[authorizing]
             assert auth_event is not None
             if auth_event.event_type == "delegation":
-                if not _ids_match(
-                    event.agent,
+                entry_signer = _entry_signer(docs[i])
+                if entry_signer is None or not _ids_match(
+                    entry_signer,
                     str((auth_event.fields.get("delegate") or {}).get(
                         "signer", "")),
                     known_keys,

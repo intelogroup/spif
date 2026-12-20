@@ -1165,6 +1165,228 @@
         ]
       },
       "rust_agreement": "evaluated"
+    },
+    {
+      "id": "53",
+      "name": "signer_agent_binding_control",
+      "description": "\u00a77.11 signer<->agent binding control: a genuine chain in which every event is signed by the agent its payload names. Chain VALID, every link VALID, seal unanchored. Executed by the provenance adapter.",
+      "artifact": "artifacts/53a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/53a_run_start.spif",
+          "artifacts/53b_delegation.spif",
+          "artifacts/53c_receipt.spif",
+          "artifacts/53d_segment.spif",
+          "artifacts/53e_seal.spif",
+          "artifacts/53f_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_53.json"
+      },
+      "expected": {
+        "chain_status": "VALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ],
+        "anchors": [
+          {
+            "event_index": 4,
+            "state": "unanchored",
+            "authority": null,
+            "time_ms": null
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "54",
+      "name": "receipt_signer_agent_mismatch",
+      "description": "\u00a77.11 case 54 (SPIF-PROV-SIGNER-AGENT-BINDING-001): a delegation_receipt whose payload agent claims delegate B, signed by attacker C over the correct digests. The receipt document verifies under C; check 3 tests the receipt's SIGNER against the certificate's delegate and fails: delegation link INVALID, chain INVALID.",
+      "artifact": "artifacts/54a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/54a_run_start.spif",
+          "artifacts/54b_delegation.spif",
+          "artifacts/54c_receipt.spif",
+          "artifacts/54d_segment.spif",
+          "artifacts/54e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_54.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "INVALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "55",
+      "name": "seal_signer_agent_mismatch",
+      "description": "\u00a77.11 case 55 (SPIF-PROV-SIGNER-AGENT-BINDING-001): a checkpoint_seal whose payload agent claims A, signed by attacker C, carrying A's genuine cert chain and covering the true chain head. The seal's signer is not its claimed agent: chain INVALID (links report their own VALID statuses; the seal reports unanchored, evidence only).",
+      "artifact": "artifacts/55a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/55a_run_start.spif",
+          "artifacts/55b_delegation.spif",
+          "artifacts/55c_receipt.spif",
+          "artifacts/55d_segment.spif",
+          "artifacts/55e_seal.spif",
+          "artifacts/55f_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_55.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "VALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ],
+        "anchors": [
+          {
+            "event_index": 4,
+            "state": "unanchored",
+            "authority": null,
+            "time_ms": null
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
+    },
+    {
+      "id": "56",
+      "name": "segment_signer_agent_mismatch",
+      "description": "\u00a77.11 case 56 (SPIF-PROV-SIGNER-AGENT-BINDING-001): a model_segment_start whose payload agent claims delegate B, signed by attacker C, with the certificate's digests and model identity copied exactly. The segment's signer is neither its claimed agent nor the delegation's delegate: segment link INVALID, chain INVALID; the delegation link stays VALID (check 4's recorded values match).",
+      "artifact": "artifacts/56a_run_start.spif",
+      "adapter": "provenance",
+      "inputs": {
+        "chain": [
+          "artifacts/56a_run_start.spif",
+          "artifacts/56b_delegation.spif",
+          "artifacts/56c_receipt.spif",
+          "artifacts/56d_segment.spif",
+          "artifacts/56e_run_end.spif"
+        ],
+        "profile_pins": "aux/prov_56.json"
+      },
+      "expected": {
+        "chain_status": "INVALID",
+        "links": [
+          {
+            "kind": "delegation",
+            "status": "VALID",
+            "attestation": null,
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              },
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          },
+          {
+            "kind": "segment",
+            "status": "INVALID",
+            "attestation": "orchestrator",
+            "documents": [
+              {
+                "trust_status": "VALID",
+                "signature_status": "valid"
+              }
+            ],
+            "scope_findings": []
+          }
+        ]
+      },
+      "rust_agreement": "evaluated"
     }
   ]
 }
