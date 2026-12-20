@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spif"
-version = "1.0.0"
+version = "1.1.0"
 description = "Semantic Provenance Inference Format — a binary file format for AI outputs with provenance, uncertainty, and signatures"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -40,6 +40,11 @@ openai = ["openai>=1.45"]
 gemini = ["google-generativeai>=0.8"]
 mcp = ["anthropic>=0.36", "fastmcp>=2.0"]
 dev = ["pytest>=8", "pytest-cov", "hypothesis>=6", "coincurve>=21", "websockets>=12"]
+
+[project.urls]
+Homepage = "https://github.com/intelogroup/spif"
+Repository = "https://github.com/intelogroup/spif"
+Issues = "https://github.com/intelogroup/spif/issues"
 
 [project.scripts]
 spif = "spif.cli:app"
