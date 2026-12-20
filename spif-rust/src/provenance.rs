@@ -23,6 +23,14 @@
 //! - An event document that is UNSIGNED or whose record is malformed
 //!   makes its link (and the chain) INVALID. A REVOKED document
 //!   reports REVOKED at link level.
+//! - Signer<->agent binding (§7.11.1, §7.11.6): an event's `agent`
+//!   is the acting agent's signer id, so the event document's single
+//!   signature entry must BE that signer (under the §7.9.1 identity
+//!   rule). An event whose entry signer differs from its claimed
+//!   `agent` is INVALID, however sound its cryptography. Delegation
+//!   check 3 therefore tests the receipt's entry signer — "its
+//!   signer is the certificate's delegate" (§7.11.6) — not the
+//!   receipt's `agent` field.
 //! - Certificate expiry is carried, not gated: §7.11.6 forbids
 //!   gating any verdict in the section on a clock reading.
 //! - Scope and budget are attestations (§7.11.4): a segment exceeding
@@ -591,6 +599,21 @@ fn worst(statuses: &[&str]) -> String {
 /// signer applied as its entry pin (lifting the §7.10.2 cap for
 /// that document only, per §7.11.6). Mirrors
 /// `spif.provenance._doc_assessment`.
+/// The signer id of a document's single signature entry, or None
+/// when the document does not carry exactly one entry (unsigned, or
+/// a multi-entry document — the profile's carriage is one event,
+/// one signer). Mirrors `spif.provenance._entry_signer`.
+fn entry_signer(doc: Option<&SPIFDocument>) -> Option<String> {
+    let doc = doc?;
+    if !doc.signatures.is_empty() {
+        return None;
+    }
+    match &doc.signature {
+        Some(sig) if !sig.signer.is_empty() => Some(sig.signer.clone()),
+        _ => None,
+    }
+}
+
 fn doc_assessment(
     data: &[u8],
     doc: Option<&SPIFDocument>,
@@ -734,6 +757,7 @@ struct ChainCtx<'a> {
     parsed: &'a [Option<ProvenanceEvent>],
     authority: &'a HashMap<usize, (String, String)>,
     known_keys: &'a HashMap<String, String>,
+    signer_bound: &'a [bool],
 }
 
 impl<'a> ChainCtx<'a> {
@@ -750,6 +774,7 @@ impl<'a> ChainCtx<'a> {
         for j in 0..i {
             if let Some(other) = &self.parsed[j] {
                 if other.event_type == "delegation"
+                    && self.signer_bound[j]
                     && ids_match(&delegate_signer_of(other), &event.agent, self.known_keys)
                 {
                     return self.cert_side_status(j);
@@ -889,6 +914,7 @@ pub fn verify_chain(
 
     // --- Parse and assess every event document -------------------------
     let mut parsed: Vec<Option<ProvenanceEvent>> = Vec::new();
+    let mut docs: Vec<Option<SPIFDocument>> = Vec::new();
     let mut doc_status: Vec<(String, String)> = Vec::new();
     let mut digests: Vec<String> = Vec::new();
     for (i, data) in events.iter().enumerate() {
@@ -917,12 +943,37 @@ pub fn verify_chain(
             known_keys,
         ));
         parsed.push(event);
+        docs.push(doc);
     }
+
+    // --- Signer<->agent binding (§7.11.1, §7.11.6) ----------------------
+    // Every identity comparison below reads payload fields (above
+    // all `agent`); a payload field is attacker-controlled until it
+    // is bound to the key that actually signed the document.
+    let signer_bound: Vec<bool> = parsed
+        .iter()
+        .enumerate()
+        .map(|(i, event)| {
+            let entry = entry_signer(docs[i].as_ref());
+            match (event, entry) {
+                (Some(ev), Some(signer)) => {
+                    ids_match(&ev.agent, &signer, known_keys)
+                }
+                _ => false,
+            }
+        })
+        .collect();
 
     let event_status = |i: usize| -> String {
         match &parsed[i] {
             None => "INVALID".to_string(),
-            Some(_) => link_status_from_doc(&doc_status[i].0),
+            Some(_) => {
+                if !signer_bound[i] {
+                    "INVALID".to_string()
+                } else {
+                    link_status_from_doc(&doc_status[i].0)
+                }
+            }
         }
     };
 
@@ -1014,6 +1065,7 @@ pub fn verify_chain(
         parsed: &parsed,
         authority: &authority,
         known_keys,
+        signer_bound: &signer_bound,
     };
 
     // --- Delegation links --------------------------------------------------
@@ -1031,6 +1083,14 @@ pub fn verify_chain(
         components.push(link_status_from_doc(&cert_trust));
         if cert_trust == "INVALID" || cert_trust == "UNSIGNED" {
             reasons.push("certificate document does not verify".to_string());
+        }
+        if !signer_bound[i] {
+            components.push("INVALID".to_string());
+            reasons.push(
+                "binding: certificate signer is not the delegation \
+                 event's agent"
+                    .to_string(),
+            );
         }
         let delegate_signer = delegate_signer_of(event);
         let task_digest: Value = event
@@ -1099,6 +1159,14 @@ pub fn verify_chain(
                     signature_status: r_sig.clone(),
                 });
                 components.push(link_status_from_doc(&r_trust));
+                if !signer_bound[r_idx] {
+                    components.push("INVALID".to_string());
+                    reasons.push(
+                        "binding: receipt signer is not the receipt \
+                         event's agent"
+                            .to_string(),
+                    );
+                }
                 // Check 2.
                 if receipt.field("task_state_digest") != Some(&task_digest) {
                     components.push("INVALID".to_string());
@@ -1108,8 +1176,15 @@ pub fn verify_chain(
                             .to_string(),
                     );
                 }
-                // Check 3.
-                if !ids_match(&receipt.agent, &delegate_signer, known_keys) {
+                // Check 3: §7.11.6 as written — "its signer is the
+                // certificate's delegate": the receipt document's
+                // signature-entry signer, not its `agent` field.
+                let receipt_signer = entry_signer(docs[r_idx].as_ref());
+                let check3_ok = receipt_signer
+                    .as_deref()
+                    .map(|s| ids_match(s, &delegate_signer, known_keys))
+                    .unwrap_or(false);
+                if !check3_ok {
                     components.push("INVALID".to_string());
                     reasons.push(
                         "check 3: receipt signer is not the \
@@ -1209,11 +1284,18 @@ pub fn verify_chain(
         if let Some(a_idx) = authorizing {
             if let Some(auth_event) = &parsed[a_idx] {
                 if auth_event.event_type == "delegation" {
-                    if !ids_match(
-                        &event.agent,
-                        &delegate_signer_of(auth_event),
-                        known_keys,
-                    ) {
+                    let entry = entry_signer(docs[i].as_ref());
+                    let seg_signer_ok = entry
+                        .as_deref()
+                        .map(|s| {
+                            ids_match(
+                                s,
+                                &delegate_signer_of(auth_event),
+                                known_keys,
+                            )
+                        })
+                        .unwrap_or(false);
+                    if !seg_signer_ok {
                         status = "INVALID".to_string();
                         reasons.push(
                             "segment signer is not the authorizing \

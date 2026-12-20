@@ -580,3 +580,119 @@ def test_seal_anchor_tsa_pins():
 def test_anchor_helper_rejects_non_seal():
     with pytest.raises(ValueError):
         anchor_checkpoint_seal(_run_start(), TSA, time_ms=ANCHOR_MS)
+
+
+# ---------------------------------------------------------------------------
+# Signer<->agent binding (SPIF-PROV-SIGNER-AGENT-BINDING-001; kit
+# cases 53-56). The attacker hand-builds events whose payload `agent`
+# names a victim and signs them with their own key C, bypassing
+# sign_event (which refuses agent != signer at issuance). The
+# documents are cryptographically sound under C — what fails is the
+# binding between the signature entry and the claimed agent.
+# ---------------------------------------------------------------------------
+
+def _sign_claimed(event, key):
+    return key.sign_document(build_event_document(event))
+
+
+def _claimed_receipt(prev, delegation_bytes):
+    ev = ProvenanceEvent(
+        event_type="delegation_receipt", event_id="e-receipt",
+        run_id="run-t", timestamp_ms=TS0 + 2, agent=B.signer_id,
+        prev=prev,
+        fields={
+            "delegation_digest": artifact_digest(delegation_bytes),
+            "task_state_digest": DIGEST,
+        },
+    )
+    return _sign_claimed(ev, C)
+
+
+def _claimed_segment(prev, authorized_by):
+    ev = ProvenanceEvent(
+        event_type="model_segment_start", event_id="e-seg-s1",
+        run_id="run-t", timestamp_ms=TS0 + 3, agent=B.signer_id,
+        prev=prev,
+        fields={
+            "segment_id": "s1", "provider": MODEL["provider"],
+            "model_id": MODEL["model_id"],
+            "model_version": MODEL["model_version"],
+            "attestation": MODEL["attestation"],
+            "authorized_by": authorized_by,
+            "task_state_digest": DIGEST,
+        },
+    )
+    return _sign_claimed(ev, C)
+
+
+def _claimed_seal(prev):
+    ev = ProvenanceEvent(
+        event_type="checkpoint_seal", event_id="e-seal", run_id="run-t",
+        timestamp_ms=TS0 + 6, agent=A.signer_id, prev=prev,
+        cert_chain=[CERT_A], fields={"covers": prev},
+    )
+    return _sign_claimed(ev, C)
+
+
+def test_binding_receipt_claiming_delegate_signed_by_attacker():
+    rs = _run_start()
+    cert = _delegation(artifact_digest(rs))
+    rc = _claimed_receipt(artifact_digest(cert), cert)
+    seg = _segment(artifact_digest(rc), artifact_digest(cert))
+    end = _run_end(artifact_digest(seg))
+    report = verify_chain([rs, cert, rc, seg, end], **PINS)
+    assert report.chain_status == "INVALID"
+    delegation = link(report, "delegation")
+    assert delegation.status == "INVALID"
+    assert any("check 3" in r for r in delegation.reasons)
+    # The receipt document itself is sound under its true signer C.
+    assert delegation.documents[1]["trust_status"] == "VALID"
+    assert link(report, "segment").status == "VALID"
+
+
+def test_binding_segment_claiming_delegate_signed_by_attacker():
+    rs = _run_start()
+    cert = _delegation(artifact_digest(rs))
+    rc = _receipt(artifact_digest(cert), cert)
+    seg = _claimed_segment(artifact_digest(rc), artifact_digest(cert))
+    end = _run_end(artifact_digest(seg))
+    report = verify_chain([rs, cert, rc, seg, end], **PINS)
+    assert report.chain_status == "INVALID"
+    assert link(report, "segment").status == "INVALID"
+    assert link(report, "delegation").status == "VALID"
+
+
+def test_binding_seal_claiming_agent_signed_by_attacker():
+    rs = _run_start()
+    cert = _delegation(artifact_digest(rs))
+    rc = _receipt(artifact_digest(cert), cert)
+    seg = _segment(artifact_digest(rc), artifact_digest(cert))
+    seal = _claimed_seal(artifact_digest(seg))
+    end = _run_end(artifact_digest(seal))
+    report = verify_chain([rs, cert, rc, seg, seal, end], **PINS)
+    assert report.chain_status == "INVALID"
+    assert link(report, "delegation").status == "VALID"
+    assert link(report, "segment").status == "VALID"
+    assert report.anchors[0].state == "unanchored"
+
+
+def test_binding_delegation_claiming_agent_signed_by_attacker():
+    rs = _run_start()
+    ev = ProvenanceEvent(
+        event_type="delegation", event_id="e-delegation",
+        run_id="run-t", timestamp_ms=TS0 + 1, agent=A.signer_id,
+        prev=artifact_digest(rs), cert_chain=[CERT_A],
+        fields={
+            "delegate": {"signer": B.signer_id,
+                         "algorithm": B.algorithm},
+            "delegate_model": MODEL,
+            "task_state_digest": DIGEST,
+            "scope": {"tools": ["read"]},
+            "budget": {"spend_ceiling": 100},
+            "authority": AUTHORITY,
+        },
+    )
+    cert = _sign_claimed(ev, C)
+    report = verify_chain([rs, cert], **PINS)
+    assert report.chain_status == "INVALID"
+    assert link(report, "delegation").status == "INVALID"
