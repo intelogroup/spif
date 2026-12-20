@@ -30,10 +30,21 @@
 //!       anchors:[{event_index, state, authority, time_ms}]}. The pins
 //!       file is the case's aux JSON: {"pinning_set": [...],
 //!       "entry_pins": [...], "tsa_pins": [...] (optional)}.
+//!
+//!   trust_conformance verify-stream <artifact.spif> --token <token>
+//!       [--prefix-file <prefix.bin>]
+//!       The §10.5 stream-resume mode (cases 57-61 of the kit): runs
+//!       the artifact through `spif_rust::streaming::SPIFStreamReader`
+//!       bound to the given resume token (and the prefix bytes, when
+//!       supplied) and prints the stream report as JSON with the same
+//!       fields the Python adapter produces: {resumed, verified,
+//!       payload_value}. A token/prefix pair that does not bind is a
+//!       legitimate verdict (all-false), not a usage error.
 
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use spif_rust::provenance::verify_chain;
+use spif_rust::streaming::{SPIFStreamReader, StreamEvent};
 use spif_rust::trust::{content_id, pubkey_b64, verify_artifact, VerifyOptions};
 use spif_rust::types::*;
 use spif_rust::SPIFWriter;
@@ -392,15 +403,116 @@ fn cmd_verify_chain(args: &[String]) -> i32 {
     0
 }
 
+fn cmd_verify_stream(args: &[String]) -> i32 {
+    let mut artifact: Option<PathBuf> = None;
+    let mut token: Option<String> = None;
+    let mut prefix_path: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--token" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--token requires a value");
+                    return 2;
+                }
+                token = Some(args[i].clone());
+            }
+            "--prefix-file" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("--prefix-file requires a path");
+                    return 2;
+                }
+                prefix_path = Some(PathBuf::from(&args[i]));
+            }
+            other => artifact = Some(PathBuf::from(other)),
+        }
+        i += 1;
+    }
+    let (Some(artifact), Some(token)) = (artifact, token) else {
+        eprintln!(
+            "usage: trust_conformance verify-stream <artifact.spif> \
+             --token <token> [--prefix-file <prefix.bin>]"
+        );
+        return 2;
+    };
+    let data = match std::fs::read(&artifact) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", artifact.display());
+            return 2;
+        }
+    };
+    let prefix = match &prefix_path {
+        Some(p) => match std::fs::read(p) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                eprintln!("cannot read {}: {e}", p.display());
+                return 2;
+            }
+        },
+        None => None,
+    };
+    let all_false = || {
+        println!(
+            "{}",
+            serde_json::json!({
+                "resumed": false, "verified": false, "payload_value": null,
+            })
+        );
+        0
+    };
+    // A token/prefix pair that does not bind is a legitimate verdict
+    // (the wrong/truncated-prefix cases), reported in JSON exactly as
+    // the Python adapter reports it — not a usage error.
+    let mut reader = match &prefix {
+        Some(bytes) => match SPIFStreamReader::with_resume(&token, bytes) {
+            Ok(r) => r,
+            Err(_) => return all_false(),
+        },
+        None => match SPIFStreamReader::with_resume_token(&token) {
+            Ok(r) => r,
+            Err(_) => return all_false(),
+        },
+    };
+    let events = reader.feed(&data);
+    let resumed = events
+        .iter()
+        .any(|e| matches!(e, StreamEvent::Resumed { .. }));
+    let verified_doc = events.iter().find_map(|e| match e {
+        StreamEvent::Verified { document } => Some(document),
+        _ => None,
+    });
+    let payload_value = verified_doc.and_then(|doc| {
+        doc.payload.first().and_then(|node| match &node.value {
+            ciborium::value::Value::Text(s) => {
+                Some(serde_json::Value::String(s.clone()))
+            }
+            _ => None,
+        })
+    });
+    let out = serde_json::json!({
+        "resumed": resumed,
+        "verified": verified_doc.is_some(),
+        "payload_value": payload_value,
+    });
+    println!("{}", serde_json::to_string(&out).unwrap());
+    0
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("usage: trust_conformance <verify|verify-chain|sign> ...");
+        eprintln!(
+            "usage: trust_conformance <verify|verify-chain|verify-stream|sign> ..."
+        );
         std::process::exit(2);
     }
     match args[0].as_str() {
         "verify" => std::process::exit(cmd_verify(&args[1..])),
         "verify-chain" => std::process::exit(cmd_verify_chain(&args[1..])),
+        "verify-stream" => std::process::exit(cmd_verify_stream(&args[1..])),
         "content-id" => {
             if args.len() != 2 {
                 eprintln!("usage: trust_conformance content-id <artifact.spif>");

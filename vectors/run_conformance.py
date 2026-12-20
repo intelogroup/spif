@@ -31,7 +31,14 @@ agreement check against the Rust binary's profile mode
 binary evaluates the whole chain itself and the runner compares its
 `chain_status` + links with the manifest expectation, field for
 field — a Python PASS whose Rust verdict differs FAILs, and the
-Rust column is BLOCKED only when no Rust binary is available. The
+Rust column is BLOCKED only when no Rust binary is available. Cases
+57-61 (SPEC §10.5 stream resume, prefix-bytes chaining) carry
+``adapter: stream_resume`` and run through
+`spif.streaming.SPIFStreamReader` with the case's token (and prefix
+bytes where the case supplies them), asserting `resumed` /
+`verified` / `payload_value`; their Rust column is likewise a
+genuine agreement check, against the binary's stream mode
+(`trust_conformance verify-stream`, `spif_rust::streaming`). The
 manifest states this itself: these cases carry ``rust_agreement:
 "evaluated"``, and the runner evaluates the Rust axis for exactly
 the cases so marked (a case marked ``"blocked"`` is surfaced
@@ -179,12 +186,52 @@ def verify_with_provenance(case: dict) -> dict:
     }
 
 
+def verify_with_stream_resume(case: dict) -> dict:
+    """Adapter for the §10.5 stream-resume cases (57-61): run the
+    case's artifact through `spif.streaming.SPIFStreamReader` with
+    the case's resume token and — where the case supplies one — the
+    prefix bytes file, and return the stream-level fields the
+    manifest asserts on (`resumed`, `verified`, `payload_value`).
+    A reader construction refusal (a token/prefix pair that does not
+    bind) is a legitimate outcome, reported as all-false — the cases
+    for wrong/truncated prefixes expect exactly that.
+
+    The Rust column for these cases is evaluated separately by
+    run_rust_stream_agreement_check() against the binary's
+    `verify-stream` mode — see evaluate_cases()."""
+    from spif.streaming import SPIFStreamReader
+
+    inputs = case.get("inputs", {})
+    data = (HERE / case["artifact"]).read_bytes()
+    tokens = json.loads((HERE / inputs["token_file"]).read_text())
+    token = tokens[inputs["token"]]
+    prefix = None
+    if "prefix_file" in inputs:
+        prefix = (HERE / inputs["prefix_file"]).read_bytes()
+    try:
+        reader = SPIFStreamReader(resume_token=token,
+                                  resume_prefix_bytes=prefix)
+    except ValueError:
+        return {"resumed": False, "verified": False, "payload_value": None}
+    events = reader.feed(data)
+    verified = [e for e in events if e.type == "verified"]
+    return {
+        "resumed": any(e.type == "resumed" for e in events),
+        "verified": bool(verified),
+        "payload_value": (
+            verified[0].document.payload[0].value if verified else None
+        ),
+    }
+
+
 def verify_case(case: dict) -> dict:
     """Dispatch on the case's adapter (default: the trust layer)."""
     if case.get("adapter") == "pq_hybrid":
         return verify_with_pq_hybrid(case)
     if case.get("adapter") == "provenance":
         return verify_with_provenance(case)
+    if case.get("adapter") == "stream_resume":
+        return verify_with_stream_resume(case)
     return verify_with_spif_py(case)
 
 
@@ -297,6 +344,47 @@ def run_rust_profile_agreement_check(case: dict) -> tuple[str, str | None]:
         got = json.loads(proc.stdout)
     except Exception as e:
         return "FAIL", f"rust verify-chain raised: {e!r}"
+    expected = case["expected"]
+    mismatches = [
+        f"rust-agreement {k}: expected {expected[k]!r}, got {got.get(k)!r}"
+        for k in expected
+        if got.get(k) != expected[k]
+    ]
+    if mismatches:
+        return "FAIL", "; ".join(mismatches)
+    return "PASS", None
+
+
+def run_rust_stream_agreement_check(case: dict) -> tuple[str, str | None]:
+    """Run one §10.5 stream-resume case through the Rust binary's
+    stream mode (`trust_conformance verify-stream`) and compare its
+    report fields with the manifest expectation — the stream
+    counterpart of run_rust_profile_agreement_check. Returns
+    (status, reason) with status PASS / FAIL / BLOCKED (BLOCKED only
+    when no Rust binary is available in this environment)."""
+    binary = rust_conformance_binary()
+    if binary is None:
+        return "BLOCKED", (
+            "rust-agreement check requires the Rust toolchain (cargo/"
+            "rustc) to build the spif-rust trust_conformance binary; "
+            "Rust is not available in this environment"
+        )
+    inputs = case.get("inputs", {})
+    tokens = json.loads((HERE / inputs["token_file"]).read_text())
+    cmd = [str(binary), "verify-stream", str(HERE / case["artifact"]),
+           "--token", tokens[inputs["token"]]]
+    if "prefix_file" in inputs:
+        cmd += ["--prefix-file", str(HERE / inputs["prefix_file"])]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            return "FAIL", (
+                f"rust verify-stream exited {proc.returncode}: "
+                f"{proc.stderr.strip()}"
+            )
+        got = json.loads(proc.stdout)
+    except Exception as e:
+        return "FAIL", f"rust verify-stream raised: {e!r}"
     expected = case["expected"]
     mismatches = [
         f"rust-agreement {k}: expected {expected[k]!r}, got {got.get(k)!r}"
@@ -436,6 +524,35 @@ def evaluate_cases() -> list[dict]:
                 )
             elif entry["result"] == "PASS":
                 status, reason = run_rust_profile_agreement_check(case)
+                if status == "PASS":
+                    entry["rust_agreement"] = "PASS"
+                elif status == "FAIL":
+                    entry["result"] = "FAIL"
+                    entry["reason"] = reason
+                else:
+                    entry["rust_agreement"] = "BLOCKED"
+                    entry["rust_reason"] = reason
+            else:
+                entry["rust_agreement"] = "BLOCKED"
+                entry["rust_reason"] = case.get(
+                    "rust_blocked_reason", "no Rust implementation"
+                )
+        if case.get("adapter") == "stream_resume":
+            # The §10.5 stream-resume cases (57-61): same contract as
+            # the profile cases — the manifest's ``rust_agreement``
+            # field states whether the Rust axis is evaluated; the
+            # binary's verify-stream mode evaluates the stream itself
+            # and its verdict is compared with the manifest
+            # expectation, field for field.
+            if case.get("rust_agreement") != "evaluated":
+                entry["rust_agreement"] = "BLOCKED"
+                entry["rust_reason"] = case.get(
+                    "rust_blocked_reason",
+                    "manifest does not mark this case for Rust "
+                    "evaluation",
+                )
+            elif entry["result"] == "PASS":
+                status, reason = run_rust_stream_agreement_check(case)
                 if status == "PASS":
                     entry["rust_agreement"] = "PASS"
                 elif status == "FAIL":

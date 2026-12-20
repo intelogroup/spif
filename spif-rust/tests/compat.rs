@@ -22,16 +22,6 @@ struct FixtureEntry {
     features: serde_json::Value,
 }
 
-/// body_hash of a resume token (base64url of 4-byte seq || 32-byte hash).
-fn resume_body_hash(token: &str) -> [u8; 32] {
-    use base64::Engine;
-    let raw = base64::engine::general_purpose::URL_SAFE
-        .decode(token)
-        .expect("resume token must be base64url");
-    assert_eq!(raw.len(), 36, "resume token is 4 seq bytes + 32 hash bytes");
-    raw[4..].try_into().unwrap()
-}
-
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -123,18 +113,26 @@ fn test_python_conformance_fixtures_roundtrip_in_rust() -> Result<()> {
             fixture.name
         );
 
-        // A resumed stream's CHECKSUM is chained to the resume token's
-        // body_hash (SPIF-STREAM-RESUME-CROSSSTREAM-001): a plain reader
-        // must fail closed, and a reader holding the token must verify.
-        let document = match fixture.features.get("resume_token").and_then(|t| t.as_str()) {
-            Some(token) => {
+        // A resumed stream's CHECKSUM is chained to the original
+        // stream's prefix BYTES (SPIF-STREAM-RESUME-CROSSSTREAM-001,
+        // SPEC §10.5 step 5): a plain reader must fail closed, and a
+        // reader holding the prefix bytes (recorded in the manifest
+        // features as resume_prefix_hex) must verify. The token's
+        // body_hash alone is not sufficient input anymore.
+        let document = match fixture
+            .features
+            .get("resume_prefix_hex")
+            .and_then(|t| t.as_str())
+        {
+            Some(prefix_hex) => {
                 assert!(
                     reader.read(&bytes).is_err(),
                     "plain reader must fail closed on resumed fixture {}",
                     fixture.name
                 );
+                let prefix = hex::decode(prefix_hex)?;
                 SPIFReader::new()
-                    .with_checksum_prefix_hash(resume_body_hash(token))
+                    .with_checksum_prefix_bytes(prefix)
                     .read(&bytes)?
             }
             None => reader.read(&bytes)?,

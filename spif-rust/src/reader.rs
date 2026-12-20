@@ -31,21 +31,59 @@ pub const MAX_REVOCATION_STATEMENTS: usize = 4096;
 /// pipelines where tamper-evidence against intentional substitution matters.
 pub struct SPIFReader {
     pub require_signature: bool,
-    /// When set, the CHECKSUM is verified as a *chained* checksum,
-    /// `SHA-256(prefix_hash || body)` instead of `SHA-256(body)`. This is
-    /// the resumed-stream construction (SPIF-STREAM-RESUME-CROSSSTREAM-001):
-    /// the checksum commits to the original stream's confirmed prefix,
-    /// identified by the resume token's `body_hash`. Mirrors spif-py's
-    /// `SPIFReader(checksum_prefix_hash=...)`; a reader without it fails
-    /// closed on resumed streams.
-    pub checksum_prefix_hash: Option<[u8; 32]>,
+    /// When set, the CHECKSUM is verified as the *chained* §10.5
+    /// step-5 checksum (see `resume_chain_checksum`) instead of
+    /// `SHA-256(body)`: the checksum commits to the original stream's
+    /// confirmed prefix — the actual prefix BYTES, held here — as
+    /// well as to this document's own bytes. Mirrors spif-py's
+    /// `SPIFReader(checksum_prefix_bytes=...)`; a reader without it
+    /// fails closed on resumed streams. The superseded construction,
+    /// which chained from the prefix's SHA-256 alone (the resume
+    /// token's `body_hash`), is not accepted anywhere
+    /// (SPIF-STREAM-RESUME-CROSSSTREAM-001).
+    ///
+    /// WARNING: this field takes the BYTES THEMSELVES, never a hash
+    /// of them. This reader cannot check the bytes against any
+    /// token — passing a resume token's `body_hash` (or any other
+    /// digest) here silently chains over the digest bytes instead
+    /// and re-opens the token-only forgery this construction exists
+    /// to close. Callers holding a token must bind it to the bytes
+    /// first (as `SPIFStreamReader::with_resume` does at
+    /// construction) and pass only bytes they have so bound.
+    pub checksum_prefix_bytes: Option<Vec<u8>>,
+}
+
+/// Domain tag for the §10.5 step-5 resume chain checksum.
+pub const RESUME_CHAIN_TAG: &[u8] = b"SPIF-RESUME-CHAIN-1";
+
+/// The §10.5 step-5 chained checksum for a resumed stream:
+///
+/// `SHA-256(RESUME_CHAIN_TAG || u64be(len(prefix)) || prefix ||
+///          u64be(len(body)) || body)`
+///
+/// `prefix_bytes` are the original stream's confirmed prefix — the
+/// actual bytes, not their hash — and `body` is every byte the
+/// resumed stream emits before its CHECKSUM chunk. The domain tag
+/// and the two length prefixes make the (prefix, body) split
+/// unambiguous. Verification requires the prefix bytes themselves:
+/// a hash of the prefix (e.g. a resume token's `body_hash`) is NOT
+/// sufficient input, by design. Mirrors spif-py's
+/// `spif.reader.resume_chain_checksum`.
+pub fn resume_chain_checksum(prefix_bytes: &[u8], body: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(RESUME_CHAIN_TAG);
+    hasher.update((prefix_bytes.len() as u64).to_be_bytes());
+    hasher.update(prefix_bytes);
+    hasher.update((body.len() as u64).to_be_bytes());
+    hasher.update(body);
+    hasher.finalize().into()
 }
 
 impl Default for SPIFReader {
     fn default() -> Self {
         Self {
             require_signature: false,
-            checksum_prefix_hash: None,
+            checksum_prefix_bytes: None,
         }
     }
 }
@@ -59,13 +97,14 @@ impl SPIFReader {
     pub fn strict() -> Self {
         Self {
             require_signature: true,
-            checksum_prefix_hash: None,
+            checksum_prefix_bytes: None,
         }
     }
 
-    /// Verify the CHECKSUM as `SHA-256(prefix_hash || body)` (resumed streams).
-    pub fn with_checksum_prefix_hash(mut self, prefix_hash: [u8; 32]) -> Self {
-        self.checksum_prefix_hash = Some(prefix_hash);
+    /// Verify the CHECKSUM as the §10.5 step-5 chained checksum over
+    /// these prefix bytes (resumed streams).
+    pub fn with_checksum_prefix_bytes(mut self, prefix_bytes: Vec<u8>) -> Self {
+        self.checksum_prefix_bytes = Some(prefix_bytes);
         self
     }
 
@@ -374,12 +413,12 @@ impl SPIFReader {
                 CHUNK_CHECKSUM => {
                     let expected_checksum = payload;
                     let body = &data[0..current_pos];
-                    let mut hasher = Sha256::new();
-                    if let Some(prefix) = &self.checksum_prefix_hash {
-                        hasher.update(prefix);
-                    }
-                    hasher.update(body);
-                    let actual_checksum = hasher.finalize();
+                    let actual_checksum: [u8; 32] =
+                        if let Some(prefix) = &self.checksum_prefix_bytes {
+                            resume_chain_checksum(prefix, body)
+                        } else {
+                            Sha256::digest(body).into()
+                        };
                     if actual_checksum.as_slice() != expected_checksum {
                         return Err(anyhow!(
                             "Checksum mismatch: stored={}, computed={}",

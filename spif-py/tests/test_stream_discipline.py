@@ -17,6 +17,15 @@ requires.  Two probe fixtures were also made honest streams (partials
 naming the payload node and reconstructing its value), because the
 binding rule now — correctly — refuses the divergent fixtures the
 probes happened to use; each such change is noted inline.
+
+Prefix-bytes update (SPIF-STREAM-RESUME-CROSSSTREAM-001, SPEC §10.5 as
+amended 2026-12-19): producing or verifying a resumed stream now
+requires the original stream's prefix BYTES, not the token alone.
+Where a scenario has a side holding a genuine token, that side now
+also holds the prefix bytes the token was taken over (captured from
+the first writer's emitted chunks), and hostile streams that no honest
+writer can produce anymore are hand-assembled chunk by chunk.  Each
+such change is noted inline; the assertions are unchanged in intent.
 """
 
 from __future__ import annotations
@@ -30,7 +39,10 @@ from spif import SPIFDocument, Node, Distribution
 from spif.format import (
     CHUNK_PARTIAL_TEXT, CHUNK_PAYLOAD, CHUNK_CHECKSUM, CHUNK_STREAM_RESUME,
 )
-from spif.reader import SPIFReader, SPIFChecksumError, _assert_unambiguous_cbor
+from spif.reader import (
+    SPIFReader, SPIFChecksumError, _assert_unambiguous_cbor,
+    resume_chain_checksum,
+)
 from spif.streaming import (
     SPIFStreamWriter, SPIFStreamReader, iter_events,
     verify_resume_token, _make_resume_token, _parse_resume_token,
@@ -60,24 +72,63 @@ def _token_doc():
     return _doc(node_id="main", value="The quick brown fox.")
 
 
+def _first_leg(fragments, node_id="main"):
+    """Run a first writer over `fragments`; return (prefix_bytes, token)
+    where prefix_bytes is everything it emitted before the token."""
+    w1 = SPIFStreamWriter()
+    parts = [w1.open()]
+    for t in fragments:
+        parts.append(w1.partial_text(t, node_id=node_id))
+    return b"".join(parts), w1.resume_token()
+
+
+def _hand_claim_stream(claim_seq, claim_hash, doc, fragments,
+                       checksum_mode, chain_prefix=None):
+    """Hand-assemble a resumed stream no honest writer would produce:
+    a fresh head, a STREAM_RESUME chunk claiming (claim_seq, claim_hash),
+    the given partial fragments for the doc's node, the doc's PAYLOAD,
+    and a CHECKSUM under `checksum_mode` ("plain", "v1" — the superseded
+    SHA-256(claim_hash ‖ body) construction, or "chain" — the §10.5
+    step-5 framed chain over `chain_prefix`)."""
+    w = SPIFStreamWriter()
+    body = bytearray(w.open())
+    body += _chunk(CHUNK_STREAM_RESUME,
+                   {"seq": claim_seq, "body_hash": claim_hash}, fast=True)
+    node_id = doc.payload[0].id
+    for i, t in enumerate(fragments):
+        body += _chunk(CHUNK_PARTIAL_TEXT,
+                       {"node_id": node_id, "seq": claim_seq + i, "text": t},
+                       fast=True)
+    body += _chunk(CHUNK_PAYLOAD, [_encode_node(n) for n in doc.payload],
+                   fast=True)
+    if checksum_mode == "plain":
+        digest = hashlib.sha256(bytes(body)).digest()
+    elif checksum_mode == "v1":
+        digest = hashlib.sha256(claim_hash + bytes(body)).digest()
+    elif checksum_mode == "chain":
+        digest = resume_chain_checksum(chain_prefix, bytes(body))
+    else:
+        raise AssertionError(checksum_mode)
+    return bytes(body) + _raw_chunk(CHUNK_CHECKSUM, digest)
+
+
 def test_control_genuine_resume_verifies():
-    w1 = SPIFStreamWriter(); w1.open()
-    w1.partial_text("The "); w1.partial_text("quick ")
-    token = w1.resume_token()
-    w2 = SPIFStreamWriter(resume_from=token)
+    prefix, token = _first_leg(["The ", "quick "])
+    w2 = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
     parts = [w2.open()]
     for t in ["The ", "quick ", "brown ", "fox."]:
         c = w2.partial_text(t)
         if c: parts.append(c)
     parts.append(w2.commit(_token_doc()))
     data = b"".join(parts)
-    # Conversion wiring: the consumer supplies its stored token.
-    ev = list(iter_events(data, resume_token=token))
+    # Conversion wiring: the consumer supplies its stored token AND the
+    # prefix bytes it covers.
+    ev = list(iter_events(data, resume_token=token, resume_prefix_bytes=prefix))
     assert any(e.type == "resumed" for e in ev)
     assert any(e.type == "verified" for e in ev)
-    # New contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, 2026-12-13): the
-    # resumed stream's CHECKSUM is chained to the token's body_hash, so
-    # a plain SPIFReader fails closed on it — standalone readability of
+    # Contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, SPEC §10.5): the
+    # resumed stream's CHECKSUM is chained to the prefix bytes, so a
+    # plain SPIFReader fails closed on it — standalone readability of
     # resumed streams was dropped by design.  (This line previously
     # asserted the old contract by decoding the resumed stream plainly.)
     with pytest.raises(SPIFChecksumError):
@@ -86,14 +137,21 @@ def test_control_genuine_resume_verifies():
 
 def test_forged_token_random_hash_rejected():
     forged = _make_resume_token(2, hashlib.sha256(b"never emitted").digest())
-    w = SPIFStreamWriter(resume_from=forged)
-    parts = [w.open()]
-    for t in ["The ", "quick ", "brown ", "fox."]:
-        c = w.partial_text(t)
-        if c: parts.append(c)
-    parts.append(w.commit(_token_doc()))
-    data = b"".join(parts)
-    ev = list(iter_events(data))
+    # Prefix-bytes update: an honest writer can no longer be
+    # constructed on a forged token with arbitrary bytes — producing
+    # a resumed stream requires presenting bytes whose SHA-256 IS the
+    # token's hash, i.e. the actual prefix the token was taken over.
+    with pytest.raises(ValueError):
+        SPIFStreamWriter(resume_from=forged,
+                         resume_prefix_bytes=b"some other bytes entirely")
+    # Reader side: a hand-assembled stream claiming the forged position
+    # must not be asserted AND verified by a reader holding a genuine
+    # token + prefix.
+    prefix, token = _first_leg(["The ", "quick "])
+    seq_f, hash_f = _parse_resume_token(forged)
+    data = _hand_claim_stream(seq_f, hash_f, _token_doc(),
+                              ["brown ", "fox."], "v1")
+    ev = list(iter_events(data, resume_token=token, resume_prefix_bytes=prefix))
     resumed = [e for e in ev if e.type == "resumed"]
     verified = [e for e in ev if e.type == "verified"]
     # Invariant: forged position must not be asserted AND verified.
@@ -102,18 +160,20 @@ def test_forged_token_random_hash_rejected():
 
 
 def test_foreign_token_transplant_rejected():
-    wa = SPIFStreamWriter(); wa.open()
-    wa.partial_text("aaa"); wa.partial_text("aaa")
-    foreign = wa.resume_token()
-    seq_f, hash_f = _parse_resume_token(foreign)
-    wb = SPIFStreamWriter(resume_from=foreign)
-    parts = [wb.open()]
-    for t in ["ZZZ", "ZZZ", "new ", "content"]:
-        c = wb.partial_text(t)
-        if c: parts.append(c)
-    parts.append(wb.commit(_token_doc()))
-    data = b"".join(parts)
-    ev = list(iter_events(data))
+    # THE cross-stream leg (SPIF-STREAM-RESUME-CROSSSTREAM-001): stream
+    # A's genuine token is transplanted into stream B — B's own head,
+    # A's claim, B's content, and a checksum under the SUPERSEDED v1
+    # construction SHA-256(body_hash ‖ body), the strongest checksum a
+    # token holder could compute without A's bytes.  A reader holding
+    # A's token AND A's prefix bytes must not verify it: chaining to
+    # the prefix requires the prefix.
+    prefix_a, token_a = _first_leg(["aaa", "aaa"])
+    seq_f, hash_f = _parse_resume_token(token_a)
+    doc_b = _doc(node_id="main", value="Forged payload wins.")
+    data = _hand_claim_stream(seq_f, hash_f, doc_b,
+                              ["payload ", "wins."], "v1")
+    ev = list(iter_events(data, resume_token=token_a,
+                          resume_prefix_bytes=prefix_a))
     resumed = [e for e in ev if e.type == "resumed"]
     verified = [e for e in ev if e.type == "verified"]
     assert not (resumed and verified), (
@@ -121,6 +181,9 @@ def test_foreign_token_transplant_rejected():
     if resumed:
         _, h = _parse_resume_token(resumed[0].resume_token)
         assert h != hash_f or not verified
+    # And a reader holding nothing must not verify it either.
+    ev2 = list(iter_events(data))
+    assert not any(e.type == "verified" for e in ev2)
 
 
 # ---------------------------------------------------------------------------
@@ -128,13 +191,12 @@ def test_foreign_token_transplant_rejected():
 # ---------------------------------------------------------------------------
 
 class TestResumeTokenBinding:
-    def _genuine_token(self):
-        w1 = SPIFStreamWriter(); w1.open()
-        w1.partial_text("The "); w1.partial_text("quick ")
-        return w1.resume_token()
+    def _genuine(self):
+        """(prefix_bytes, token) for a genuine two-partial first leg."""
+        return _first_leg(["The ", "quick "])
 
-    def _stream_with_token(self, token, doc=None):
-        w2 = SPIFStreamWriter(resume_from=token)
+    def _stream_with_token(self, token, prefix, doc=None):
+        w2 = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
         parts = [w2.open()]
         for t in ["The ", "quick ", "brown ", "fox."]:
             c = w2.partial_text(t)
@@ -143,36 +205,86 @@ class TestResumeTokenBinding:
         return b"".join(parts)
 
     def test_forged_chunk_against_supplied_genuine_token_errors(self):
-        genuine = self._genuine_token()
+        prefix, genuine = self._genuine()
         forged = _make_resume_token(2, hashlib.sha256(b"never emitted").digest())
-        data = self._stream_with_token(forged)
-        reader = SPIFStreamReader(resume_token=genuine)
+        # Prefix-bytes update: no honest writer can be constructed on
+        # the forged token, so the hostile stream is hand-assembled.
+        seq_f, hash_f = _parse_resume_token(forged)
+        data = _hand_claim_stream(seq_f, hash_f, _token_doc(),
+                                  ["brown ", "fox."], "v1")
+        reader = SPIFStreamReader(resume_token=genuine,
+                                  resume_prefix_bytes=prefix)
         ev = reader.feed(data)
         assert not any(e.type == "resumed" for e in ev)
         assert not any(e.type == "verified" for e in ev)
         assert any(e.type == "error" for e in ev)
 
     def test_seq_mismatch_against_supplied_token_errors(self):
-        genuine = self._genuine_token()
+        prefix, genuine = self._genuine()
         seq, body_hash = _parse_resume_token(genuine)
         shifted = _make_resume_token(seq + 5, body_hash)  # same hash, wrong seq
-        data = self._stream_with_token(shifted)
-        reader = SPIFStreamReader(resume_token=genuine)
+        # Hand-assembled: an honest writer holding the genuine prefix
+        # would emit the genuine seq; only a forged claim carries +5.
+        data = _hand_claim_stream(seq + 5, body_hash, _token_doc(),
+                                  ["brown ", "fox."], "chain",
+                                  chain_prefix=prefix)
+        reader = SPIFStreamReader(resume_token=genuine,
+                                  resume_prefix_bytes=prefix)
         ev = reader.feed(data)
         assert not any(e.type == "resumed" for e in ev)
         assert any(e.type == "error" for e in ev)
 
     def test_unbound_resume_default_refused(self):
-        data = self._stream_with_token(self._genuine_token())
+        prefix, token = self._genuine()
+        data = self._stream_with_token(token, prefix)
         ev = SPIFStreamReader().feed(data)
         assert not any(e.type == "resumed" for e in ev)
         assert any(e.type == "error" for e in ev)
 
     def test_unbound_resume_opt_in_is_legacy_behaviour(self):
-        """allow_unbound_resume=True is the named, deliberate escape hatch."""
-        data = self._stream_with_token(self._genuine_token())
+        """allow_unbound_resume=True is the named, deliberate escape hatch.
+
+        Prefix-bytes update: the opt-in still accepts the chunk at
+        parse level (the "resumed" event fires), but a resumed stream
+        can no longer VERIFY without the prefix bytes — the escape
+        hatch is discipline-only now, never a verification path."""
+        prefix, token = self._genuine()
+        data = self._stream_with_token(token, prefix)
         ev = list(iter_events(data, allow_unbound_resume=True))
         assert any(e.type == "resumed" for e in ev)
+        assert not any(e.type == "verified" for e in ev)
+
+    def test_writer_token_only_refused(self):
+        """SPEC §10.5 step 3: resume_from without the prefix bytes is a
+        construction error — the token alone authorizes nothing."""
+        _, token = self._genuine()
+        with pytest.raises(ValueError):
+            SPIFStreamWriter(resume_from=token)
+
+    def test_reader_token_only_cannot_verify(self):
+        """SPEC §10.5 step 6: a reader holding the token but not the
+        prefix bytes fails the stream at the STREAM_RESUME chunk."""
+        prefix, token = self._genuine()
+        data = self._stream_with_token(token, prefix)
+        ev = SPIFStreamReader(resume_token=token).feed(data)
+        assert not any(e.type == "resumed" for e in ev)
+        assert not any(e.type == "verified" for e in ev)
+        assert any(e.type == "error" for e in ev)
+
+    def test_reader_wrong_prefix_refused_at_construction(self):
+        prefix, token = self._genuine()
+        other_prefix, _ = _first_leg(["Forged ", "stream "])
+        with pytest.raises(ValueError):
+            SPIFStreamReader(resume_token=token,
+                             resume_prefix_bytes=other_prefix)
+        with pytest.raises(ValueError):
+            SPIFStreamReader(resume_token=token,
+                             resume_prefix_bytes=prefix[:-16])
+
+    def test_reader_prefix_bytes_without_token_refused(self):
+        prefix, _ = self._genuine()
+        with pytest.raises(ValueError):
+            SPIFStreamReader(resume_prefix_bytes=prefix)
 
     def test_malformed_reader_token_raises_at_construction(self):
         with pytest.raises(ValueError):
@@ -225,13 +337,18 @@ def _seq_doc():
 
 
 def _resumed_stream_prefix():
-    """Genuine stream: 3 partials (seq 0,1,2), token, resumed writer open."""
-    w1 = SPIFStreamWriter(); w1.open()
+    """Genuine stream: 3 partials (seq 0,1,2), token, resumed writer open.
+
+    Prefix-bytes update: also returns the first leg's prefix bytes;
+    the resumed writer and the readers are constructed with them."""
+    w1 = SPIFStreamWriter()
+    leg = [w1.open()]
     for t in ["aa ", "bb ", "cc "]:
-        w1.partial_text(t)
+        leg.append(w1.partial_text(t))
+    prefix = b"".join(leg)
     token = w1.resume_token()  # packs seq == 3
-    w2 = SPIFStreamWriter(resume_from=token)
-    return w2.open(), token  # MAGIC + HEADER + STREAM_RESUME(seq=3)
+    w2 = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
+    return w2.open(), token, prefix  # MAGIC + HEADER + STREAM_RESUME(seq=3)
 
 
 def _partial(seq, text):
@@ -240,8 +357,8 @@ def _partial(seq, text):
 
 
 def test_control_post_resume_partial_accepted():
-    prefix, token = _resumed_stream_prefix()
-    r = SPIFStreamReader(resume_token=token)
+    prefix, token, prefix_bytes = _resumed_stream_prefix()
+    r = SPIFStreamReader(resume_token=token, resume_prefix_bytes=prefix_bytes)
     ev = r.feed(prefix)
     assert any(e.type == "resumed" and e.seq == 3 for e in ev), ev
     ev2 = r.feed(_partial(3, "dd "))
@@ -250,8 +367,8 @@ def test_control_post_resume_partial_accepted():
 
 
 def test_replayed_pre_resume_partials_not_reemitted():
-    prefix, token = _resumed_stream_prefix()
-    r = SPIFStreamReader(resume_token=token)
+    prefix, token, prefix_bytes = _resumed_stream_prefix()
+    r = SPIFStreamReader(resume_token=token, resume_prefix_bytes=prefix_bytes)
     ev = r.feed(prefix)
     assert any(e.type == "resumed" for e in ev), ev
     replayed = []
@@ -268,16 +385,19 @@ def test_replayed_pre_resume_partials_not_reemitted():
 
 
 def test_replay_composition_reaches_verified_with_duplicates():
-    prefix, token = _resumed_stream_prefix()
+    prefix, token, prefix_bytes = _resumed_stream_prefix()
     body = bytearray(prefix)
     body += _partial(0, "REPLAY0 ")
     body += _partial(1, "REPLAY1 ")
     body += _partial(3, "dd ")
     body += _chunk(CHUNK_PAYLOAD, [_encode_node(n) for n in _seq_doc().payload],
                    fast=True)
-    checksum = hashlib.sha256(bytes(body)).digest()
+    # Prefix-bytes update: the checksum is the §10.5 step-5 chain over
+    # the genuine prefix bytes, so the checksum itself is impeccable —
+    # only the replayed partials can refuse this stream.
+    checksum = resume_chain_checksum(prefix_bytes, bytes(body))
     data = bytes(body) + _raw_chunk(CHUNK_CHECKSUM, checksum)
-    r = SPIFStreamReader(resume_token=token)
+    r = SPIFStreamReader(resume_token=token, resume_prefix_bytes=prefix_bytes)
     ev = r.feed(data)
     partials = [e for e in ev if e.type == "partial_text"]
     verified = [e for e in ev if e.type == "verified"]
@@ -300,17 +420,19 @@ def _resume_chunk(seq):
 
 
 def _placement_prefix():
-    w1 = SPIFStreamWriter(); w1.open()
+    w1 = SPIFStreamWriter()
+    leg = [w1.open()]
     for t in ["aa ", "bb ", "cc "]:
-        w1.partial_text(t)
+        leg.append(w1.partial_text(t))
+    prefix_bytes = b"".join(leg)
     token = w1.resume_token()
-    w2 = SPIFStreamWriter(resume_from=token)
-    return w2.open(), token
+    w2 = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix_bytes)
+    return w2.open(), token, prefix_bytes
 
 
 def test_control_genuine_resume_accepted():
-    prefix, token = _placement_prefix()
-    r = SPIFStreamReader(resume_token=token)
+    prefix, token, prefix_bytes = _placement_prefix()
+    r = SPIFStreamReader(resume_token=token, resume_prefix_bytes=prefix_bytes)
     ev = r.feed(prefix)
     assert sum(1 for e in ev if e.type == "resumed" and e.seq == 3) == 1, ev
     ev2 = r.feed(_partial(3, "dd "))
@@ -320,7 +442,11 @@ def test_control_genuine_resume_accepted():
 def test_midstream_resume_injection_not_honored():
     w = SPIFStreamWriter(); prefix = w.open()
     # The reader holds exactly the injected chunk's claimed token, so the
-    # token check passes and placement must be what refuses the chunk.
+    # token check passes; the placement check runs before the
+    # prefix-bytes check in the reader's dispatch, so placement is what
+    # refuses the chunk.  (Prefix-bytes update: the reader is token-only
+    # because no bytes hash to the all-zero claim hash — placement must
+    # fire first, and does.)
     r = SPIFStreamReader(resume_token=_make_resume_token(0, b"\x00" * 32))
     ev = r.feed(prefix + _partial(0, "aa ") + _partial(1, "bb "))
     assert sum(1 for e in ev if e.type == "partial_text") == 2, ev
@@ -330,8 +456,8 @@ def test_midstream_resume_injection_not_honored():
 
 
 def test_second_resume_not_honored():
-    prefix, token = _placement_prefix()
-    r = SPIFStreamReader(resume_token=token)
+    prefix, token, prefix_bytes = _placement_prefix()
+    r = SPIFStreamReader(resume_token=token, resume_prefix_bytes=prefix_bytes)
     ev = r.feed(prefix)
     assert sum(1 for e in ev if e.type == "resumed") == 1, ev
     ev2 = r.feed(_resume_chunk(99))
@@ -518,27 +644,30 @@ class TestResumedPartialBinding:
     def _resumed_stream(self, tail_fragments):
         doc = _binding_doc("main", "hello streaming world")
         w1 = SPIFStreamWriter()
-        w1.open()
-        w1.partial_text("hello ", node_id="main")
+        leg = [w1.open()]
+        leg.append(w1.partial_text("hello ", node_id="main"))
+        prefix = b"".join(leg)
         token = w1.resume_token()  # seq == 1
-        w2 = SPIFStreamWriter(resume_from=token)
+        w2 = SPIFStreamWriter(resume_from=token, resume_prefix_bytes=prefix)
         parts = [w2.open()]
         # Replay from the start; the writer drops the confirmed prefix.
         for text in ["hello "] + tail_fragments:
             c = w2.partial_text(text, node_id="main")
             if c: parts.append(c)
         parts.append(w2.commit(doc))
-        return b"".join(parts), token
+        return b"".join(parts), token, prefix
 
     def test_proper_suffix_verifies(self):
-        data, token = self._resumed_stream(["streaming ", "world"])
-        ev = list(iter_events(data, resume_token=token))
+        data, token, prefix = self._resumed_stream(["streaming ", "world"])
+        ev = list(iter_events(data, resume_token=token,
+                              resume_prefix_bytes=prefix))
         assert any(e.type == "resumed" for e in ev), ev
         assert any(e.type == "verified" for e in ev), ev
 
     def test_suffix_divergence_errors(self):
-        data, token = self._resumed_stream(["forged ", "tail"])
-        ev = list(iter_events(data, resume_token=token))
+        data, token, prefix = self._resumed_stream(["forged ", "tail"])
+        ev = list(iter_events(data, resume_token=token,
+                              resume_prefix_bytes=prefix))
         assert any(e.type == "resumed" for e in ev), ev
         assert not any(e.type == "verified" for e in ev), ev
         assert any(e.type == "error" for e in ev), ev

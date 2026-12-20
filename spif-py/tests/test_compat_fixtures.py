@@ -51,11 +51,12 @@ def test_fixture_manifest_matches_fixture_bytes(tmp_path):
         features = entry["features"]
 
         if features.get("resumed"):
-            # New contract (SPIF-STREAM-RESUME-CROSSSTREAM-001): a
-            # resumed stream's CHECKSUM is chained to its resume
-            # token's body_hash, so the plain document reader fails
-            # closed on it; the document is recovered through the
-            # token-holding stream reader below.
+            # Contract (SPIF-STREAM-RESUME-CROSSSTREAM-001, §10.5
+            # step 5): a resumed stream's CHECKSUM is chained to the
+            # original stream's prefix BYTES, so the plain document
+            # reader fails closed on it; the document is recovered
+            # through the stream reader holding the token and the
+            # prefix bytes below.
             with pytest.raises(SPIFChecksumError):
                 reader.decode(data)
             doc = None
@@ -78,12 +79,15 @@ def test_fixture_manifest_matches_fixture_bytes(tmp_path):
 
         if features.get("streaming"):
             if features.get("resumed"):
-                # Verify through the consumer's stored token (recorded
-                # in the manifest features): the chained checksum is
-                # checked against the token, and the verified event
-                # carries the full document for the count assertions.
+                # Verify through the consumer's stored token AND the
+                # prefix bytes it covers (both recorded in the manifest
+                # features): the chained checksum is computed from the
+                # bytes, and the verified event carries the full
+                # document for the count assertions.
                 events = list(iter_events(
-                    data, resume_token=entry["features"]["resume_token"]))
+                    data, resume_token=entry["features"]["resume_token"],
+                    resume_prefix_bytes=bytes.fromhex(
+                        features["resume_prefix_hex"])))
                 assert any(event.type == "verified" for event in events)
                 verified_doc = next(
                     event.document for event in events

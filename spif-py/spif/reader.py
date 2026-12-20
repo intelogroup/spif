@@ -810,6 +810,35 @@ def _get_pub_key(signer_b64: str):
     return Ed25519PublicKey.from_public_bytes(pub_bytes)
 
 
+RESUME_CHAIN_TAG = b"SPIF-RESUME-CHAIN-1"
+
+
+def resume_chain_checksum(prefix_bytes: bytes, body: bytes) -> bytes:
+    """
+    The §10.5 step-5 chained checksum for a resumed stream:
+
+        SHA-256(RESUME_CHAIN_TAG ‖ u64be(len(prefix)) ‖ prefix
+                ‖ u64be(len(body)) ‖ body)
+
+    ``prefix_bytes`` are the original stream's confirmed prefix — the
+    actual bytes, not their hash — and ``body`` is every byte the
+    resumed stream emits before its CHECKSUM chunk.  The domain tag
+    and the two length prefixes make the (prefix, body) split
+    unambiguous and keep the chain digest distinct from the plain
+    checksum of any byte string.  Verification requires the prefix
+    bytes themselves: a hash of the prefix (e.g. a resume token's
+    ``body_hash``) is NOT sufficient input, by design — that was the
+    superseded construction SPIF-STREAM-RESUME-CROSSSTREAM-001 broke.
+    """
+    h = hashlib.sha256()
+    h.update(RESUME_CHAIN_TAG)
+    h.update(struct.pack(">Q", len(prefix_bytes)))
+    h.update(prefix_bytes)
+    h.update(struct.pack(">Q", len(body)))
+    h.update(body)
+    return h.digest()
+
+
 class SPIFReader:
     """
     Deserializes SPIF documents from bytes or files.
@@ -821,16 +850,29 @@ class SPIFReader:
         carries no ed25519 signature.  Use this in production pipelines where
         tamper-proof provenance is mandatory.  Default False (backward-compatible).
 
-    checksum_prefix_hash : bytes | None
-        When set (32 bytes), the CHECKSUM is verified as a *chained*
-        checksum: ``SHA-256(checksum_prefix_hash ‖ body)`` instead of the
-        plain ``SHA-256(body)``.  This is the SSPIF resume construction
-        (SPEC §10.5): a resumed stream's checksum commits to the original
-        stream's confirmed prefix — identified only by its SHA-256, the
-        resume token's ``body_hash`` — as well as to its own bytes.  Only
-        the streaming commit path passes this (with the stream reader's
-        own token hash); the standalone default stays the plain checksum,
-        so a plain reader fails closed on resumed streams.
+    checksum_prefix_bytes : bytes | None
+        When set, the CHECKSUM is verified as the *chained* §10.5
+        step-5 checksum (see :func:`resume_chain_checksum`): the
+        resumed stream's checksum commits to the original stream's
+        confirmed prefix — the actual prefix BYTES, supplied here —
+        as well as to its own bytes.  Only the streaming commit path
+        passes this (with the prefix bytes the stream reader's
+        consumer actually received); the standalone default stays the
+        plain checksum, so a plain reader fails closed on resumed
+        streams.  The superseded construction, which chained from the
+        prefix's SHA-256 alone (the resume token's ``body_hash``), is
+        not accepted anywhere: a hash is not the bytes, and any holder
+        of a copied token could chain an unrelated stream to it
+        (SPIF-STREAM-RESUME-CROSSSTREAM-001).
+
+        WARNING: this parameter takes the BYTES THEMSELVES, never a
+        hash of them.  This reader cannot check the bytes against any
+        token — passing a resume token's ``body_hash`` (or any other
+        digest) as ``checksum_prefix_bytes`` silently chains over the
+        digest bytes instead and re-opens the token-only forgery this
+        construction exists to close.  Callers holding a token must
+        bind it to the bytes first (as ``SPIFStreamReader`` does at
+        construction) and pass only bytes they have so bound.
 
     Security model reminder
     -----------------------
@@ -848,19 +890,15 @@ class SPIFReader:
         revocation_list_path: str | Path | None = None,
         max_signature_age_seconds: int | None = None,
         require_pq: bool | None = None,
-        checksum_prefix_hash: bytes | None = None,
+        checksum_prefix_bytes: bytes | None = None,
     ) -> None:
-        if checksum_prefix_hash is not None:
-            if not isinstance(checksum_prefix_hash, (bytes, bytearray, memoryview)):
+        if checksum_prefix_bytes is not None:
+            if not isinstance(checksum_prefix_bytes, (bytes, bytearray, memoryview)):
                 raise ValueError(
-                    "checksum_prefix_hash must be bytes-like, got "
-                    f"{type(checksum_prefix_hash).__name__}")
-            checksum_prefix_hash = bytes(checksum_prefix_hash)
-            if len(checksum_prefix_hash) != 32:
-                raise ValueError(
-                    "checksum_prefix_hash must be 32 bytes (a SHA-256 "
-                    f"digest), got {len(checksum_prefix_hash)}")
-        self._checksum_prefix_hash = checksum_prefix_hash
+                    "checksum_prefix_bytes must be bytes-like, got "
+                    f"{type(checksum_prefix_bytes).__name__}")
+            checksum_prefix_bytes = bytes(checksum_prefix_bytes)
+        self._checksum_prefix_bytes = checksum_prefix_bytes
         env_strict = os.environ.get("SPIF_REQUIRE_SIGNATURE", "").strip() in ("1", "true", "yes")
         self._require_signature = require_signature or env_strict
         # SPEC §7.9.2 gate mode: None (the default) and True =
@@ -936,12 +974,12 @@ class SPIFReader:
         body = data[:checksum_offset]
         _, csum_len = struct.unpack_from(">BI", data, checksum_offset)
         stored_checksum = data[checksum_offset + 5: checksum_offset + 5 + csum_len]
-        if self._checksum_prefix_hash is not None:
-            # Chained checksum (SSPIF resume, SPEC §10.5): the stored
-            # checksum commits to an earlier byte prefix — identified
-            # only by its SHA-256 — as well as to this document's own
-            # bytes.
-            computed = hashlib.sha256(self._checksum_prefix_hash + body).digest()
+        if self._checksum_prefix_bytes is not None:
+            # Chained checksum (SSPIF resume, SPEC §10.5 step 5): the
+            # stored checksum commits to an earlier byte prefix — the
+            # actual bytes, framed into the chain — as well as to this
+            # document's own bytes.
+            computed = resume_chain_checksum(self._checksum_prefix_bytes, body)
         else:
             computed = hashlib.sha256(body).digest()
         if not hmac.compare_digest(stored_checksum, computed):
