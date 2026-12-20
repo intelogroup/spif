@@ -66,7 +66,7 @@ jobs:
         working-directory: artifacts
         run: |
           for f in *; do
-            cosign sign-blob --yes --output-signature "${f}.sig" --output-certificate "${f}.pem" "$f"
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
           done
 
       - uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
