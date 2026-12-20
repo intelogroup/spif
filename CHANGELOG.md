@@ -4,6 +4,8 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-20
+
 ### Added
 - Rust stream-resume (SPEC §10.3–10.5), ported from Python with the same rules: `SPIFStreamWriter::with_resume` / `resume_token`, `SPIFStreamReader::with_resume_token` / `allow_unbound_resume`, `StreamEvent::Resumed`, `make_resume_token` / `parse_resume_token` / `verify_resume_token`. Strict STREAM_RESUME field contract, once-only and before-any-partial placement, token binding, seq floor, suffix reconciliation, and the chained CHECKSUM (the §10.5 step-5 framed chain over the prefix bytes). `tests/stream_resume.rs` covers Rust round-trips and Python↔Rust parity in both directions.
 - Sidecar `--strict-header` / `SPIF_SIDECAR_STRICT_HEADER=1`: fail closed (403 + BLOCK FPR) when the upstream `x-spif` header is not valid base64.
