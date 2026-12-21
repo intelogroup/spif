@@ -1055,7 +1055,7 @@ impl CborFormScan<'_> {
 /// Form-gate one chunk's CBOR payload, mirroring spif-py's
 /// `_assert_canonical_cbor` (when `canonical`) and
 /// `_assert_unambiguous_cbor` (when not). See `CborFormScan`.
-fn assert_cbor_form(
+pub(crate) fn assert_cbor_form(
     data: &[u8],
     chunk_name: &str,
     canonical: bool,

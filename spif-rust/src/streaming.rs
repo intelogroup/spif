@@ -587,6 +587,8 @@ impl SPIFStreamReader {
         &self,
         payload: &[u8],
     ) -> std::result::Result<(String, String, u32), String> {
+        crate::reader::assert_cbor_form(payload, "PARTIAL_TEXT", false, false)
+            .map_err(|e| format!("Malformed PARTIAL_TEXT chunk: {e}"))?;
         let value: ciborium::value::Value = ciborium::de::from_reader(payload)
             .map_err(|e| format!("Malformed PARTIAL_TEXT chunk: {e}"))?;
         let ciborium::value::Value::Map(fields) = value else {
@@ -689,6 +691,8 @@ impl SPIFStreamReader {
     /// is rejected rather than silently defaulted, since this is untrusted
     /// input crossing a trust boundary.
     fn parse_partial_step(&self, payload: &[u8]) -> std::result::Result<(String, Vec<String>), String> {
+        crate::reader::assert_cbor_form(payload, "PARTIAL_STEP", false, false)
+            .map_err(|e| format!("Malformed PARTIAL_STEP chunk: {e}"))?;
         let value: ciborium::value::Value = ciborium::de::from_reader(payload)
             .map_err(|e| format!("Malformed PARTIAL_STEP chunk: {e}"))?;
         let ciborium::value::Value::Map(fields) = value else {
@@ -737,6 +741,11 @@ impl SPIFStreamReader {
             events.push(StreamEvent::Error(msg));
             this.state = ReaderState::Done;
         };
+        if let Err(e) =
+            crate::reader::assert_cbor_form(payload, "STREAM_RESUME", false, false)
+        {
+            return fail(self, format!("Malformed STREAM_RESUME chunk: {e}"));
+        }
         let value: ciborium::value::Value = match ciborium::de::from_reader(payload) {
             Ok(v) => v,
             Err(e) => return fail(self, format!("Malformed STREAM_RESUME chunk: {e}")),
