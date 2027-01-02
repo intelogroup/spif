@@ -4,6 +4,9 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Security
+- Sidecar: `tiny_http` 0.12.0 to 0.12.4, fixing RUSTSEC-2026-0729 (header injection through CR/LF) and RUSTSEC-2026-0730 (request smuggling through an ignored `Transfer-Encoding`).
+
 ## [1.6.0] - 2026-12-20
 
 ### Added
@@ -18,6 +21,7 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 - **SPIF-STREAM-RESUME-CROSSSTREAM-001 fixed (SPEC §10.5 amended):** the resumed-stream CHECKSUM now chains over the original stream's prefix BYTES under a domain-separated, length-framed construction (`SHA-256("SPIF-RESUME-CHAIN-1" ‖ u64be(len(prefix)) ‖ prefix ‖ u64be(len(body)) ‖ body)`) instead of the token's `body_hash`. Producing or verifying a resumed stream requires the prefix bytes in both implementations (`resume_prefix_bytes` is mandatory for writers; readers must hold token + bytes); a resume token alone is an identifier, not a capability. Streams resumed under the superseded `body_hash` construction fail closed — no legacy verification gate. The legacy `allow_unbound_resume` opt-in is parse-level only and can no longer reach a verified verdict.
 
 ### Changed
+- **Breaking (Python):** `SPIFStreamWriter(resume_from=token)` without `resume_prefix_bytes` now raises `ValueError`, and a `SPIFStreamReader` holding only a token rejects the resumed stream. Pass the original prefix bytes on both sides. See SPIF-STREAM-RESUME-CROSSSTREAM-001 above.
 - **Wire change (Rust only):** the Rust-only PARTIAL_STEP chunk moved from `0x12` to `0x13`. `0x12` is STREAM_RESUME in the spec, so a resumed Python stream would have been misparsed by the Rust reader. `0x13` is reserved in SPEC §3, so older readers skip it.
 
 ### Fixed
