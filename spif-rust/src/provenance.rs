@@ -594,11 +594,6 @@ fn worst(statuses: &[&str]) -> String {
         .to_string()
 }
 
-/// (trust_status, signature_status) for one event document, from the
-/// trust layer, with the consumer pin matching THIS document's
-/// signer applied as its entry pin (lifting the §7.10.2 cap for
-/// that document only, per §7.11.6). Mirrors
-/// `spif.provenance._doc_assessment`.
 /// The signer id of a document's single signature entry, or None
 /// when the document does not carry exactly one entry (unsigned, or
 /// a multi-entry document — the profile's carriage is one event,
@@ -614,6 +609,11 @@ fn entry_signer(doc: Option<&SPIFDocument>) -> Option<String> {
     }
 }
 
+/// (trust_status, signature_status) for one event document, from the
+/// trust layer, with the consumer pin matching THIS document's
+/// signer applied as its entry pin (lifting the §7.10.2 cap for
+/// that document only, per §7.11.6). Mirrors
+/// `spif.provenance._doc_assessment`.
 fn doc_assessment(
     data: &[u8],
     doc: Option<&SPIFDocument>,
