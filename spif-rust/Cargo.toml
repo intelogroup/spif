@@ -54,7 +54,7 @@ pq = ["dep:ml-dsa"]
 bench = ["dep:toml", "dep:rmp-serde", "dep:rmpv", "dep:bson", "dep:quick-xml"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tiny_http = "0.12.0"
+tiny_http = "0.12.2"
 ureq = "3.6"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

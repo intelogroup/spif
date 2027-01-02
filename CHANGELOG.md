@@ -4,6 +4,9 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Security
+- Sidecar: `tiny_http` 0.12.0 to 0.12.4, fixing RUSTSEC-2026-0729 (header injection through CR/LF) and RUSTSEC-2026-0730 (request smuggling through an ignored `Transfer-Encoding`).
+
 ## [1.6.0] - 2026-12-20
 
 ### Added
