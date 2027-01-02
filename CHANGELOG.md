@@ -4,8 +4,11 @@ All notable changes to SPIF are documented here. Format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [1.6.1] - 2027-01-01
+
 ### Security
 - Sidecar: `tiny_http` 0.12.0 to 0.12.4, fixing RUSTSEC-2026-0729 (header injection through CR/LF) and RUSTSEC-2026-0730 (request smuggling through an ignored `Transfer-Encoding`).
+- Rust streaming reader rejects duplicate CBOR map keys in PARTIAL_TEXT, PARTIAL_STEP and STREAM_RESUME chunks (SPIF-RUST-STREAM-DUPKEY-001).
 
 ## [1.6.0] - 2026-12-20
 
